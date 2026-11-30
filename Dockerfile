@@ -18,7 +18,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 # ---
 
-FROM python:3.13-alpine
+FROM python:3.15-alpine
 
 WORKDIR /app
 
