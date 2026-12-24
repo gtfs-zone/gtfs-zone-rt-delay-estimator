@@ -7,7 +7,6 @@ license = "AGPL-3.0-or-later"
 dependencies = [
     "psycopg2-binary>=2.9",
     "redis[hiredis]>=5.2",
-    "shapely>=2.1.2",
     "sqlmodel>=0.0.21",
     "gtfs-zone-db-models",
     "tzdata>=2026.4",

@@ -2,8 +2,6 @@ import math
 from datetime import datetime, time, timedelta, tzinfo
 from typing import NamedTuple
 
-from shapely.geometry import LineString, Point
-
 # How far outside a trip's scheduled span a fix may fall and still be counted as
 # belonging to that service day. Generous enough for a badly delayed vehicle,
 # tight enough that a 23:00-25:30 trip and the *next* day's run of the same trip
@@ -21,6 +19,10 @@ MOVING_SPEED = 2.0  # metres/second
 HEADING_TOLERANCE = 45  # degrees either side of the origin -> next stop bearing
 
 EARTH_RADIUS = 6_371_000  # metres
+
+# Square degrees, about 1 mm: passes this close to each other tie. Out-and-back
+# trips retrace their line, and rounding must not pick the pass.
+SAME_PLACE = 1e-16
 
 
 def parse_gtfs_time(time_str: str) -> int:
@@ -75,30 +77,27 @@ def find_segment_and_ratio(
     that distances are comparable across both axes.
 
     Returns (segment_index, t) where segment_index is the index of the behind stop
-    and t in [0, 1] is the ratio along that segment toward the ahead stop.
+    and t in [0, 1] is the ratio along that segment toward the ahead stop. Of equally
+    near segments the first wins, so a fix nearest to a stop itself ends the segment
+    before it.
     """
     cos_lat = math.cos(math.radians(lat))
-    coords = [
-        (lon_ * cos_lat, lat_) for lat_, lon_ in zip(stop_lats, stop_lons, strict=True)
-    ]
-    line = LineString(coords)
-    point = Point(lon * cos_lat, lat)
-
-    proj_dist = line.project(point)
-
-    cumulative = 0.0
-    for i in range(len(coords) - 1):
-        seg_len = math.hypot(
-            coords[i + 1][0] - coords[i][0],
-            coords[i + 1][1] - coords[i][1],
-        )
-        next_cumulative = cumulative + seg_len
-        if next_cumulative >= proj_dist or i == len(coords) - 2:
-            t = (proj_dist - cumulative) / seg_len if seg_len > 0 else 0.0
-            return i, max(0.0, min(1.0, t))
-        cumulative = next_cumulative
-
-    return len(coords) - 2, 1.0
+    px, py = lon * cos_lat, lat
+    best = math.inf
+    segment, ratio = 0, 0.0
+    ax, ay = stop_lons[0] * cos_lat, stop_lats[0]
+    for i in range(1, len(stop_lats)):
+        bx, by = stop_lons[i] * cos_lat, stop_lats[i]
+        dx, dy = bx - ax, by - ay
+        length2 = dx * dx + dy * dy
+        t = ((px - ax) * dx + (py - ay) * dy) / length2 if length2 > 0 else 0.0
+        t = 0.0 if t < 0 else 1.0 if t > 1 else t
+        ex, ey = px - ax - t * dx, py - ay - t * dy
+        off2 = ex * ex + ey * ey
+        if off2 < best - SAME_PLACE:
+            best, segment, ratio = off2, i - 1, t
+        ax, ay = bx, by
+    return segment, ratio
 
 
 def _metres(lat1: float, lon1: float, lat2: float, lon2: float) -> float:

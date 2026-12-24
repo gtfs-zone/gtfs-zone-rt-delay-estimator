@@ -81,6 +81,19 @@ def test_find_segment_after_last_stop_clamps():
     assert t == pytest.approx(1.0, abs=1e-6)
 
 
+def test_find_segment_nearest_to_a_stop_ends_the_segment_before():
+    # Off to the side of stop 1, where both segments are exactly as near.
+    seg, t = find_segment_and_ratio(45.1, -73.001, LATS, LONS)
+    assert (seg, round(t, 9)) == (0, 1)
+
+
+def test_find_segment_on_a_retraced_line_is_the_first_pass():
+    for step in range(1, 100):
+        lat = 45.0 + step / 1000
+        seg, _ = find_segment_and_ratio(lat, -73.0003, [45.0, 45.1, 45.0], LONS)
+        assert seg == 0
+
+
 # ---------------------------------------------------------------------------
 # compute_progress
 # ---------------------------------------------------------------------------
