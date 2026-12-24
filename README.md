@@ -177,7 +177,7 @@ producer and rt-accuracy's baselines.
 
 ```sh
 # Install dependencies (Python 3.13, uv)
-uv sync
+uv sync --extra live
 
 # Run locally (requires Redis with vehicle:* keys and PostgreSQL with GTFS data)
 REDIS_URL=redis://localhost:6379/1 \

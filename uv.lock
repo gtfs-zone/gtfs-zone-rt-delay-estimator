@@ -243,14 +243,18 @@ name = "gtfs-zone-rt-delay-estimator"
 version = "0.4.0"
 source = { editable = "." }
 dependencies = [
-    { name = "gtfs-zone-db-models" },
-    { name = "psycopg2-binary" },
     { name = "pydantic" },
     { name = "pyyaml" },
+    { name = "tzdata" },
+]
+
+[package.optional-dependencies]
+live = [
+    { name = "gtfs-zone-db-models" },
+    { name = "psycopg2-binary" },
     { name = "redis", extra = ["hiredis"] },
     { name = "sqlalchemy" },
     { name = "sqlmodel" },
-    { name = "tzdata" },
 ]
 
 [package.dev-dependencies]
@@ -264,15 +268,16 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "gtfs-zone-db-models", git = "https://github.com/gtfs-zone/gtfs-zone-db-models.git?tag=v0.4.0" },
-    { name = "psycopg2-binary", specifier = ">=2.9" },
+    { name = "gtfs-zone-db-models", marker = "extra == 'live'", git = "https://github.com/gtfs-zone/gtfs-zone-db-models.git?tag=v0.4.0" },
+    { name = "psycopg2-binary", marker = "extra == 'live'", specifier = ">=2.9" },
     { name = "pydantic", specifier = ">=2.12" },
     { name = "pyyaml", specifier = ">=6.0" },
-    { name = "redis", extras = ["hiredis"], specifier = ">=5.2" },
-    { name = "sqlalchemy", specifier = ">=2" },
-    { name = "sqlmodel", specifier = ">=0.0.21" },
+    { name = "redis", extras = ["hiredis"], marker = "extra == 'live'", specifier = ">=5.2" },
+    { name = "sqlalchemy", marker = "extra == 'live'", specifier = ">=2" },
+    { name = "sqlmodel", marker = "extra == 'live'", specifier = ">=0.0.21" },
     { name = "tzdata", specifier = ">=2026.4" },
 ]
+provides-extras = ["live"]
 
 [package.metadata.requires-dev]
 dev = [

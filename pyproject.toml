@@ -5,14 +5,19 @@ requires-python = ">=3.13"
 description = "Redis worker that turns live vehicle positions into GTFS-RT Trip Updates"
 license = "AGPL-3.0-or-later"
 dependencies = [
-    "psycopg2-binary>=2.9",
-    "redis[hiredis]>=5.2",
-    "sqlmodel>=0.0.21",
-    "gtfs-zone-db-models",
-    "tzdata>=2026.4",
-    "sqlalchemy>=2",
     "pydantic>=2.12",
     "pyyaml>=6.0",
+    "tzdata>=2026.4",
+]
+
+[project.optional-dependencies]
+# The live worker (`main.py`). The base install covers methods and replay.
+live = [
+    "gtfs-zone-db-models",
+    "psycopg2-binary>=2.9",
+    "redis[hiredis]>=5.2",
+    "sqlalchemy>=2",
+    "sqlmodel>=0.0.21",
 ]
 
 [tool.uv.sources]
