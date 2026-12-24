@@ -156,7 +156,7 @@ def scheduled_position(stops: list[dict], offset: float) -> float:
     return position
 
 
-def _metres(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+def metres(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     """Equirectangular distance in metres, fine at stop-to-stop scale."""
     cos_lat = math.cos(math.radians((lat1 + lat2) / 2))
     dx = math.radians(lon2 - lon1) * cos_lat
@@ -194,9 +194,9 @@ def has_departed(
     """
     o_lat, o_lon = origin["stop_lat"], origin["stop_lon"]
     n_lat, n_lon = next_stop["stop_lat"], next_stop["stop_lon"]
-    leg = _metres(o_lat, o_lon, n_lat, n_lon)
-    away = _metres(lat, lon, o_lat, o_lon)
-    progress = leg - _metres(lat, lon, n_lat, n_lon)
+    leg = metres(o_lat, o_lon, n_lat, n_lon)
+    away = metres(lat, lon, o_lat, o_lon)
+    progress = leg - metres(lat, lon, n_lat, n_lon)
 
     need = min(depart_dist, leg / 2)
     if bearing is not None and speed is not None and speed >= moving_speed:
@@ -213,9 +213,7 @@ def _finishing_loop(seconds_since_midnight: float, stops: list[dict]) -> bool:
     """
     first, last = stops[0], stops[-1]
     if (
-        _metres(
-            first["stop_lat"], first["stop_lon"], last["stop_lat"], last["stop_lon"]
-        )
+        metres(first["stop_lat"], first["stop_lon"], last["stop_lat"], last["stop_lon"])
         > DEPART_DIST
     ):
         return False
