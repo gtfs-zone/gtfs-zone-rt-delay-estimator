@@ -3,19 +3,21 @@ from zoneinfo import ZoneInfo
 import pytest
 from pydantic import ValidationError
 
-from gtfs_zone_rt_delay_estimator.predictors import (
-    PREDICTORS,
-    PredictorInput,
-    params_hash,
-)
+from gtfs_zone_rt_delay_estimator.predictors.base import Context, Fix
 from gtfs_zone_rt_delay_estimator.predictors.gps import Gps, GpsParams
 from gtfs_zone_rt_delay_estimator.trip_math import (
     DEPART_DIST_MOVING,
     build_stop_time_updates,
     compute_progress,
+)
+from tests.test_trip_math import (
+    EIGHT,
+    THREE_STOPS,
+    _epoch,
+    _north,
+    _stops,
     service_day_base,
 )
-from tests.test_trip_math import EIGHT, THREE_STOPS, _epoch, _north, _stops
 
 TZ = ZoneInfo("America/New_York")
 
@@ -37,6 +39,11 @@ CASES = [
     (45.15, 13 * 60, None, None, THREE),
     (45.15, 17 * 60, None, None, THREE),
 ]
+
+
+def _context(lat, timestamp, stops, base_epoch=0, bearing=None, speed=None):
+    fix = Fix(timestamp, lat, -73.0, bearing, speed)
+    return Context(timestamp, 1, "T", base_epoch, stops, fix)
 
 
 def _today(lat, offset, bearing, speed, stops):
@@ -61,40 +68,27 @@ def _today(lat, offset, bearing, speed, stops):
 def test_gps_defaults_match_trip_math(case):
     lat, _offset, bearing, speed, stops = case
     expected, fix, base = _today(*case)
-    inp = PredictorInput(
-        lat=lat,
-        lon=-73.0,
-        timestamp=fix,
-        stops=sorted(stops, key=lambda s: s["stop_sequence"]),
-        base_epoch=base,
-        bearing=bearing,
-        speed=speed,
-    )
+    stops = sorted(stops, key=lambda s: s["stop_sequence"])
+    inp = _context(lat, fix, stops, base, bearing, speed)
     got = Gps().predict(inp, GpsParams())
     assert got is not None
     assert (got.stop_time_updates, got.delay, got.stop_sequence) == expected
 
 
 def test_gps_returns_none_without_enough_stops():
-    inp = PredictorInput(
-        lat=45.0, lon=-73.0, timestamp=EIGHT, stops=THREE[:1], base_epoch=0
-    )
+    inp = _context(45.0, EIGHT, THREE[:1])
     assert Gps().predict(inp, GpsParams()) is None
 
 
 def test_gps_depart_dist_param_changes_the_hold():
     stops = _stops("08:00:00", "08:10:00")
-    inp = PredictorInput(
-        lat=_north(150), lon=-73.0, timestamp=EIGHT, stops=stops, base_epoch=0
-    )
+    inp = _context(_north(150), EIGHT, stops)
     assert Gps().predict(inp, GpsParams()).stop_sequence == 1
     assert Gps().predict(inp, GpsParams(depart_dist=100)).stop_sequence == 2
 
 
 def test_gps_floor_early_off_carries_earliness():
-    inp = PredictorInput(
-        lat=45.15, lon=-73.0, timestamp=EIGHT + 13 * 60, stops=THREE, base_epoch=0
-    )
+    inp = _context(45.15, EIGHT + 13 * 60, THREE)
     floored = Gps().predict(inp, GpsParams())
     carried = Gps().predict(inp, GpsParams(floor_early=False))
     assert floored.stop_time_updates[0]["departure_delay"] == 0
@@ -108,13 +102,3 @@ def test_gps_floor_early_off_carries_earliness():
 def test_gps_bad_param_raises(bad):
     with pytest.raises(ValidationError):
         GpsParams(**bad)
-
-
-def test_registry_has_gps():
-    assert PREDICTORS["gps"] is Gps
-
-
-def test_params_hash_is_stable_and_sensitive():
-    assert params_hash(GpsParams()) == params_hash(GpsParams())
-    assert len(params_hash(GpsParams())) == 8
-    assert params_hash(GpsParams()) != params_hash(GpsParams(depart_dist=150))

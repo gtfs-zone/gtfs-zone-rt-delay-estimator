@@ -1,32 +1,29 @@
-"""Registry of prediction methods, by the name a config selects them with."""
+"""Registry of prediction methods, by id.
 
-import hashlib
-import json
+Every module here except `base` holds one method, and is found by listing the
+package: adding a method is adding a file.
+"""
 
-from gtfs_zone_rt_delay_estimator.predictors.base import (
-    Fix,
-    Prediction,
-    Predictor,
-    PredictorInput,
-    PredictorParams,
-)
-from gtfs_zone_rt_delay_estimator.predictors.gps import Gps
+import importlib
+import pkgutil
 
-PREDICTORS: dict[str, type[Predictor]] = {Gps.name: Gps}
+from gtfs_zone_rt_delay_estimator.predictors.base import REGISTERED, Method
 
 
-def params_hash(params: PredictorParams) -> str:
-    """First 8 hex chars of the sha256 of the params' canonical JSON."""
-    canonical = json.dumps(params.model_dump(mode="json"), sort_keys=True)
-    return hashlib.sha256(canonical.encode()).hexdigest()[:8]
+def _discover() -> dict[str, type[Method]]:
+    found: dict[str, type[Method]] = {}
+    for info in pkgutil.iter_modules(__path__):
+        if info.name == "base":
+            continue
+        module = importlib.import_module(f"{__name__}.{info.name}")
+        methods = [m for m in REGISTERED if m.__module__ == module.__name__]
+        if len(methods) != 1:
+            raise TypeError(f"{module.__name__} must define exactly one method")
+        method_id = methods[0].meta.id
+        if method_id.replace("-", "_") != info.name:
+            raise TypeError(f"method {method_id!r} cannot live in {module.__name__}")
+        found[method_id] = methods[0]
+    return found
 
 
-__all__ = [
-    "PREDICTORS",
-    "Fix",
-    "Prediction",
-    "Predictor",
-    "PredictorInput",
-    "PredictorParams",
-    "params_hash",
-]
+METHODS: dict[str, type[Method]] = _discover()

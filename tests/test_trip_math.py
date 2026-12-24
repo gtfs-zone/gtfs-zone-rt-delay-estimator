@@ -10,8 +10,17 @@ from gtfs_zone_rt_delay_estimator.trip_math import (
     compute_progress,
     find_segment_and_ratio,
     parse_gtfs_time,
-    service_day_base,
+    scheduled_position,
+    scheduled_span,
 )
+from gtfs_zone_rt_delay_estimator.trip_math import (
+    service_day_base as _service_day_base,
+)
+
+
+def service_day_base(fix, tz, stops):
+    return _service_day_base(fix, tz, scheduled_span(stops))
+
 
 # ---------------------------------------------------------------------------
 # parse_gtfs_time
@@ -79,6 +88,19 @@ def test_find_segment_after_last_stop_clamps():
     seg, t = find_segment_and_ratio(45.3, -73.0, LATS, LONS)
     assert seg == 1
     assert t == pytest.approx(1.0, abs=1e-6)
+
+
+def test_find_segment_nearest_to_a_stop_ends_the_segment_before():
+    # Off to the side of stop 1, where both segments are exactly as near.
+    seg, t = find_segment_and_ratio(45.1, -73.001, LATS, LONS)
+    assert (seg, round(t, 9)) == (0, 1)
+
+
+def test_find_segment_on_a_retraced_line_is_the_first_pass():
+    for step in range(1, 100):
+        lat = 45.0 + step / 1000
+        seg, _ = find_segment_and_ratio(lat, -73.0003, [45.0, 45.1, 45.0], LONS)
+        assert seg == 0
 
 
 # ---------------------------------------------------------------------------
@@ -349,6 +371,46 @@ def test_loop_trip_back_at_origin_is_not_held():
     ]
     assert compute_progress(_north(20), -73.0, EIGHT - 60, stops).next_index == 0
     assert compute_progress(_north(20), -73.0, EIGHT + 19 * 60, stops).next_index != 0
+
+
+def _out_and_back():
+    """A, B, A, B, C 10 min apart, from 08:00."""
+    lats = {"A": 45.0, "B": 45.1, "C": 45.2}
+    return [
+        {
+            "stop_sequence": i,
+            "stop_id": s,
+            "stop_lat": lats[s],
+            "stop_lon": -73.0,
+            "arrival_time": f"08:{10 * i:02d}:00",
+            "departure_time": f"08:{10 * i + 2:02d}:00",
+        }
+        for i, s in enumerate("ABABC")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("minutes", "position"),
+    [(-5, 0), (1, 0), (6, 0.5), (10, 1), (11, 1), (16, 1.5), (40, 4), (99, 4)],
+)
+def test_scheduled_position(minutes, position):
+    assert scheduled_position(_out_and_back(), EIGHT + 60 * minutes) == position
+
+
+def test_limits_pick_the_pass_the_schedule_allows():
+    stops, limits = _out_and_back(), {"max_early": 300, "max_late": 300}
+
+    def next_index(minutes, **limits):
+        at = EIGHT + 60 * minutes
+        return compute_progress(45.05, -73.0, at, stops, **limits).next_index
+
+    assert [next_index(m) for m in (6, 16, 26)] == [1, 1, 1]
+    assert [next_index(m, **limits) for m in (6, 16, 26)] == [1, 2, 3]
+
+
+def test_a_vehicle_far_off_before_it_can_have_left_is_held_at_the_origin():
+    progress = compute_progress(45.05, -73.0, EIGHT - 600, _out_and_back(), max_early=0)
+    assert (progress.delay, progress.next_index) == (0, 0)
 
 
 # ---------------------------------------------------------------------------

@@ -12,6 +12,6 @@ dist/
 *.egg-info/
 
 
-# replay_tides.py output
+# gtfs-zone-rt-replay output
 out/
 node_modules/

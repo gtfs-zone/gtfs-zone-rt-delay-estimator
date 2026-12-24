@@ -3,7 +3,7 @@ import json
 import logging
 import os
 import sys
-from collections import deque
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from zoneinfo import ZoneInfo
@@ -22,14 +22,11 @@ from sqlmodel import Session, select
 
 from gtfs_zone_rt_delay_estimator import config
 from gtfs_zone_rt_delay_estimator.cache import TTLCache
-from gtfs_zone_rt_delay_estimator.predictors import Fix, PredictorInput
-from gtfs_zone_rt_delay_estimator.trip_math import service_day_base
+from gtfs_zone_rt_delay_estimator.engine import TRIP_UPDATE_TTL, Fleet
+from gtfs_zone_rt_delay_estimator.predictors.base import Fix, Need
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger(__name__)
-
-# Match rt-api's ingest TRIP_UPDATE_TTL so stale predictions expire together.
-TRIP_UPDATE_TTL = 300
 
 # Stamped on every record we write so we never overwrite a richer producer's
 # trip_update (e.g. rt-pollers's per-stop prediction), only our own.
@@ -39,9 +36,6 @@ SOURCE = "rt-delay-estimator"
 # read again, so a new tracker or a reloaded schedule is picked up.
 TRACKER_TTL = 300
 STOP_TIMES_TTL = 600
-
-# How far back the per-trip fix history passed to a predictor reaches.
-HISTORY_WINDOW = 600
 
 
 @dataclass(frozen=True)
@@ -156,8 +150,8 @@ class Estimator:
         self._stop_times: TTLCache[tuple[int, str], list[dict]] = TTLCache(
             STOP_TIMES_TTL
         )
-        # Earlier fixes per trip_update key, oldest first.
-        self._history: dict[str, deque[Fix]] = {}
+        # Per static feed, since stop and trip ids mean nothing across them.
+        self._fleets: dict[int, Fleet] = {}
 
     async def _tracker(self, tracker_id: str) -> TrackerInfo | None:
         return await asyncio.to_thread(
@@ -173,25 +167,16 @@ class Estimator:
             lambda: self._stop_times_loader(static_feed_id, trip_id),
         )
 
-    def _push_history(self, key: str, fix: Fix) -> tuple[Fix, ...]:
-        """Record `fix` and return the fixes before it inside the window."""
-        fixes = self._history.setdefault(key, deque())
-        while fixes and fixes[0].timestamp < fix.timestamp - HISTORY_WINDOW:
-            fixes.popleft()
-        earlier = tuple(f for f in fixes if f.timestamp < fix.timestamp)
-        if not fixes or fixes[-1].timestamp < fix.timestamp:
-            fixes.append(fix)
-        return earlier
+    def _fleet(self, static_feed_id: int, timezone: str) -> Fleet:
+        fleet = self._fleets.get(static_feed_id)
+        if fleet is None:
+            fleet = Fleet(ZoneInfo(timezone), self.predictors.needs)
+            self._fleets[static_feed_id] = fleet
+        return fleet
 
-    def prune_history(self, now: int) -> None:
-        """Drop trips whose latest fix is older than the window."""
-        stale = [
-            k
-            for k, fixes in self._history.items()
-            if not fixes or fixes[-1].timestamp < now - HISTORY_WINDOW
-        ]
-        for k in stale:
-            del self._history[k]
+    def prune(self, now: int) -> None:
+        for fleet in self._fleets.values():
+            fleet.prune(now)
 
     async def process_position(self, redis: aioredis.Redis, record: dict) -> None:
         trip_id = record.get("trip_id")
@@ -217,9 +202,6 @@ class Estimator:
         if not await _should_write(redis, key):
             return
 
-        fix_epoch = int(timestamp)
-        history = self._push_history(key, Fix(fix_epoch, lat, lon))
-
         tracker = await self._tracker(tracker_id)
         if tracker is None:
             log.warning("Unknown tracker for trip_id=%s; skipped", trip_id)
@@ -231,24 +213,12 @@ class Estimator:
         if not stop_times:
             return
 
-        # GTFS schedule times are offsets from the *service day's* midnight and
-        # may run past 24:00, so the fix's own calendar date is not always the
-        # right base.
-        base = service_day_base(fix_epoch, ZoneInfo(tracker.timezone), stop_times)
-
+        fix = Fix(int(timestamp), lat, lon, record.get("bearing"), record.get("speed"))
         choice = self.predictors.for_tracker(tracker.feed_name, tracker.nickname)
-        prediction = choice.predictor.predict(
-            PredictorInput(
-                lat=lat,
-                lon=lon,
-                timestamp=fix_epoch,
-                stops=stop_times,
-                base_epoch=base,
-                bearing=record.get("bearing"),
-                speed=record.get("speed"),
-                history=history,
-            ),
-            choice.params,
+        prediction = (
+            self._fleet(tracker.gtfs_static_feed_id, tracker.timezone)
+            .observe(key, trip_id, stop_times, fix)
+            .predict(choice)
         )
         if prediction is None:
             return
@@ -256,7 +226,7 @@ class Estimator:
         log.info(
             "trip_id=%s method=%s delay=%ds seq=%s stops=%d",
             trip_id,
-            choice.method,
+            choice.meta.id,
             prediction.delay,
             prediction.stop_sequence,
             len(prediction.stop_time_updates),
@@ -268,7 +238,7 @@ class Estimator:
             # VehicleDescriptor.id, so writing the tracker id there would
             # collapse every trip we own onto one id.
             "tracker_id": tracker_id,
-            "timestamp": fix_epoch,
+            "timestamp": fix.timestamp,
             # Absolute times per stop, not a bare delay: a consumer cannot order
             # a trip's stops from delays alone.
             "stop_time_updates": prediction.stop_time_updates,
@@ -278,7 +248,7 @@ class Estimator:
             "delay": prediction.delay,
             "stop_sequence": prediction.stop_sequence,
             "source": SOURCE,
-            "method": choice.method,
+            "method": choice.meta.id,
             "params_hash": choice.params_hash,
         }
         # Carry the position record's public identity across so the trip update
@@ -292,6 +262,40 @@ class Estimator:
         await redis.setex(key, TRIP_UPDATE_TTL, json.dumps(payload))
 
 
+def _parse(raw: bytes | str) -> tuple[dict, int] | None:
+    """A position record and its timestamp, or None if it is not one."""
+    try:
+        record = json.loads(raw)
+        return record, int(record["timestamp"])
+    except (ValueError, TypeError, KeyError, OverflowError):
+        return None
+
+
+async def sweep(
+    estimator: Estimator, redis: aioredis.Redis, seen: dict[str, int]
+) -> None:
+    """Process every position whose timestamp changed since it was last `seen`."""
+    present: set[str] = set()
+    async for key in redis.scan_iter("vehicle:*"):
+        key_str = key.decode() if isinstance(key, bytes) else key
+        present.add(key_str)
+        raw = await redis.get(key)
+        parsed = None if raw is None else _parse(raw)
+        if parsed is None:
+            continue
+        record, ts = parsed
+        if seen.get(key_str) == ts:
+            continue
+        seen[key_str] = ts
+        try:
+            await estimator.process_position(redis, record)
+        except Exception:
+            log.exception("Failed to process %s", key_str)
+    for gone in seen.keys() - present:
+        del seen[gone]
+    estimator.prune(int(time.time()))
+
+
 async def run(estimator: Estimator, redis_url: str, poll_interval: float) -> None:
     redis = aioredis.from_url(redis_url)
     # Only recompute a key when its fix timestamp advances. This avoids
@@ -300,33 +304,7 @@ async def run(estimator: Estimator, redis_url: str, poll_interval: float) -> Non
     log.info("rt-delay-estimator watching vehicle:* every %.1fs", poll_interval)
     try:
         while True:
-            present: set[str] = set()
-            newest = 0
-            async for key in redis.scan_iter("vehicle:*"):
-                key_str = key.decode() if isinstance(key, bytes) else key
-                present.add(key_str)
-                raw = await redis.get(key)
-                if raw is None:
-                    continue
-                try:
-                    record = json.loads(raw)
-                except (ValueError, TypeError):
-                    continue
-                ts = record.get("timestamp")
-                if ts is None:
-                    continue
-                newest = max(newest, int(ts))
-                if seen.get(key_str) == int(ts):
-                    continue
-                seen[key_str] = int(ts)
-                try:
-                    await estimator.process_position(redis, record)
-                except Exception:
-                    log.exception("Failed to process %s", key_str)
-            for gone in seen.keys() - present:
-                del seen[gone]
-            if newest:
-                estimator.prune_history(newest)
+            await sweep(estimator, redis, seen)
             await asyncio.sleep(poll_interval)
     finally:
         await redis.aclose()
@@ -346,10 +324,12 @@ def main() -> None:
     log.info(
         "Predictors from %s: default=%s feeds=%d trackers=%d",
         config_path or "(built-in default)",
-        predictors.default.method,
+        predictors.default.meta.id,
         len(predictors.feeds),
         len(predictors.trackers),
     )
+    if Need.HISTORY in predictors.needs:
+        log.warning("A configured method uses history, which is not loaded here yet")
     estimator = Estimator(
         predictors,
         tracker_loader=lambda tracker_id: load_tracker(engine, tracker_id),

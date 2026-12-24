@@ -1,6 +1,7 @@
 import pytest
 
 from gtfs_zone_rt_delay_estimator import config
+from gtfs_zone_rt_delay_estimator.predictors.base import Need
 from gtfs_zone_rt_delay_estimator.predictors.gps import GpsParams
 
 
@@ -12,7 +13,7 @@ def _write(tmp_path, text):
 
 def test_no_path_is_gps_at_defaults():
     predictors = config.load(None)
-    assert predictors.default.method == "gps"
+    assert predictors.default.meta.id == "gps"
     assert predictors.default.params == GpsParams()
     assert predictors.feeds == {} and predictors.trackers == {}
 
@@ -72,6 +73,7 @@ def test_params_hash_follows_params(tmp_path):
         ("default: {method: nope}\n", "unknown method 'nope'"),
         ("feeds:\n  x: {method: gps, params: {bogus: 1}}\n", "feeds.x"),
         ("default: {method: gps, params: {depart_dist: far}}\n", "depart_dist"),
+        ("default: {method: schedule}\n", "does not use vehicle positions"),
         ("defualt: {method: gps}\n", "defualt"),
         ("default: [\n", "predictors.yaml"),
     ],
@@ -82,3 +84,9 @@ def test_bad_config_raises_with_the_path(tmp_path, text, needle):
         config.load(path)
     assert path in str(e.value)
     assert needle in str(e.value)
+
+
+def test_needs_is_the_union_over_every_entry(tmp_path):
+    path = _write(tmp_path, "trackers:\n  a/b: {method: last-stop}\n")
+    assert config.load(path).needs == {Need.FIXES, Need.RECENT}
+    assert config.load(None).needs == {Need.FIXES}

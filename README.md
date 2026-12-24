@@ -87,7 +87,7 @@ the tracker's `nickname`.
 absolute epoch times. Its field names match rt-api's ingest contract, the same one rt-pollers
 writes. Top-level `delay` and `stop_sequence` duplicate the head of that list; they are advisory, kept
 so a `redis-cli GET` stays readable, and rt-api reads the list whenever it is non-empty. `method` and
-`params_hash` (the first 8 hex chars of the sha256 of the params' canonical JSON) say which
+`params_hash` (the first 8 hex chars of the sha256 of the params' canonical JSON, nulls left out) say which
 prediction method produced the record and with which params.
 
 `delay` is in seconds (positive = late, negative = early). `tracker_id` is the device's **secret**
@@ -134,36 +134,93 @@ trackers:
 Every entry is validated at startup: an unknown method, an unknown param or a bad value logs the
 file path and exits non-zero.
 
-| Method | Params (default) |
-|---|---|
-| `gps` | `depart_dist` (200), `depart_dist_moving` (75), `moving_speed` (2.0 m/s), `heading_tolerance` (45 degrees), `floor_early` (true) |
+A method that does not use vehicle positions is refused here: a trip update is stored under the tracker
+that sent the position, so there is nowhere to put one for a trip without a vehicle.
+
+The methods describe themselves. To list them with their params, needs and credits:
+
+```sh
+uv run python -m gtfs_zone_rt_delay_estimator.manifest
+```
+
+[docs/methods-json.md](docs/methods-json.md) explains that format, and [CREDITS.md](CREDITS.md) lists
+where each idea comes from.
 
 ### Adding a method
 
-1. Add a module under `src/gtfs_zone_rt_delay_estimator/predictors/` with a `PredictorParams`
-   subclass and a class with `name`, `Params` and `predict(inp, params)`. A method gets everything
-   through `PredictorInput` (the fix, the trip's stops, the service day base, recent fixes on the
-   trip) and must not touch the database or Redis.
-2. Register it in `PREDICTORS` in `predictors/__init__.py`.
-3. Check its accuracy offline with `scripts/replay_tides.py` before selecting it in the config.
+Add one file to `src/gtfs_zone_rt_delay_estimator/predictors/`, named after the method's id. Nothing else
+refers to a method by name, apart from `DEFAULT_METHOD` in `config.py`.
+
+```python
+"""What it does, in a line.
+
+Credit: <the project of each entry in credits>.
+"""
+
+class ExampleParams(PredictorParams):
+    half_life: float = param(1800, unit="s", en="...", fr="...", de="...")
+
+
+@method
+class Example:
+    meta: ClassVar[MethodMeta] = MethodMeta(
+        id="example",  # so the file is example.py
+        version=1,  # raise it when the output changes
+        name={"en": "...", "fr": "...", "de": "..."},
+        summary={"en": "...", "fr": "...", "de": "..."},
+        needs=frozenset({Need.FIXES, Need.RECENT}),
+        credits=(Credit(project=..., authors=..., license=..., url=..., idea=...),),
+    )
+    Params: ClassVar[type[ExampleParams]] = ExampleParams
+
+    def predict(self, ctx: Context, params: ExampleParams) -> Prediction | None: ...
+```
+
+- `Context` (`predictors/base.py`) is all a method gets. Every method has the trip's stops; the fix and
+  the ones before it, `recent` and `history` are there only if `needs` asks for them.
+- `ctx.recent` is what the feed's vehicles did so far on this service day and `ctx.history` is earlier
+  days. Both give the runs of a segment (two consecutive stops) with `runs((a, b))` and stays at a stop
+  with `dwells(stop_id)`. Use their `memo` for anything worked out from a segment's runs: `predict` is
+  called for every fix.
+- `rollout()` turns seconds per remaining segment into a `Prediction`. `trip_math.py` places a fix on
+  the trip and adds a delay to the schedule.
+- Return whole seconds, as absolute epochs, for the stops still ahead.
+
+Then run `uv run scripts/write_docs.py`, which updates `CREDITS.md`. The tests in
+`tests/test_methods.py` cover the new method by themselves. One of them cuts the input at several times
+and checks that no earlier prediction changes, so a method cannot look ahead.
 
 ### Checking accuracy offline
 
-`scripts/replay_tides.py` runs a method over archived TIDES packages from
-[rt-archive](https://rt-archive.gtfs.zone) and writes packages whose `stop_time_predictions` are what
-the method would have predicted live (producer `estimator-<method>`, params and `params_hash` in
-`datapackage.json`):
+`gtfs-zone-rt-replay` runs methods over archived TIDES packages from
+[rt-archive](https://rt-archive.gtfs.zone), through the same engine as the live worker, and writes what
+they would have predicted live:
 
 ```sh
-uv run scripts/replay_tides.py --feed columbia-county --date 2026-10-12..2026-11-20 \
-  --method gps --params '{"depart_dist": 150}' --out out/
+uv run gtfs-zone-rt-replay --feed columbia-county --date 2026-10-12..2026-11-20 \
+  --method gps --params '{"depart_dist": 150}' --id gps-150 --out out/
 ```
 
-Upload a replayed package with its GTFS zip at accuracy.rt.gtfs.zone, or score the recorded and
-replayed packages together with rt-accuracy's scorer from a gtfs-zone-rt-accuracy checkout:
+`--variants` takes a YAML file with several, and replays them in one pass:
+
+```yaml
+variants:
+  - id: gps
+    method: gps
+  - id: gps-150
+    method: gps
+    params: {depart_dist: 150}
+    feeds: [columbia-county]  # every feed if left out
+```
+
+The output is laid out like rt-archive: `tides/<feed>/<date>/predictions/<variant>.csv`, with the
+producer `gtfs.zone/<variant>`, and `methods.json` at the top. A method that needs history gets the
+`--history-days` service days that were already published when the replayed day began.
+
+To score variants with rt-accuracy's scorer, from a gtfs-zone-rt-accuracy checkout:
 
 ```sh
-SCORE_OUT=../gtfs-zone-rt-delay-estimator/out SCORE_FEED=columbia-county SCORE_PRODUCER=estimator-gps \
+SCORE_OUT=../gtfs-zone-rt-delay-estimator/out SCORE_FEED=columbia-county SCORE_VARIANTS=gps,gps-150 \
   node_modules/.bin/vitest run --globals --silent=false \
   --root ../gtfs-zone-rt-delay-estimator/scripts score_replay
 ```
@@ -171,13 +228,29 @@ SCORE_OUT=../gtfs-zone-rt-delay-estimator/out SCORE_FEED=columbia-county SCORE_P
 It prints MAE, p90 and bias in minutes by horizon and route, head to head with the recorded
 producer and rt-accuracy's baselines.
 
+### Using it as a library
+
+The base install has the methods, the engine and the replay, and needs neither Redis nor PostgreSQL. The
+live worker needs the `live` extra.
+
+```python
+day = FeedDay.load(package_dir, gtfs_zip)
+history = load_history(stop_visits_by_date, service_date, day.tz, build_lag_days)
+for predictions in replay(day, [Variant.build("gps")], history):
+    with path.open("w", newline="") as f:
+        write_csv(predictions, f)
+write_manifest(manifest_path, variants)
+```
+
+`Predictions` holds integer columns; the CSV is one way to write them.
+
 ---
 
 ## Running
 
 ```sh
 # Install dependencies (Python 3.13, uv)
-uv sync
+uv sync --extra live
 
 # Run locally (requires Redis with vehicle:* keys and PostgreSQL with GTFS data)
 REDIS_URL=redis://localhost:6379/1 \

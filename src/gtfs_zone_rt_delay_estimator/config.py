@@ -25,14 +25,13 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from gtfs_zone_rt_delay_estimator.predictors import (
-    PREDICTORS,
-    Predictor,
-    PredictorParams,
-    params_hash,
-)
+from gtfs_zone_rt_delay_estimator.engine import runs_on_fixes
+from gtfs_zone_rt_delay_estimator.predictors.base import Need
+from gtfs_zone_rt_delay_estimator.variants import Variant, VariantError
 
 log = logging.getLogger(__name__)
+
+DEFAULT_METHOD = "gps"
 
 
 class ConfigError(Exception):
@@ -49,45 +48,38 @@ class MethodChoice(BaseModel):
 class PredictorsConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    default: MethodChoice = MethodChoice(method="gps")
+    default: MethodChoice = MethodChoice(method=DEFAULT_METHOD)
     feeds: dict[str, MethodChoice] = Field(default_factory=dict)
     trackers: dict[str, MethodChoice] = Field(default_factory=dict)
 
 
-@dataclass(frozen=True)
-class Resolved:
-    """A method instance with validated params, ready to call."""
-
-    predictor: Predictor
-    params: PredictorParams
-    params_hash: str
-
-    @property
-    def method(self) -> str:
-        return self.predictor.name
-
-
-def _resolve(where: str, choice: MethodChoice) -> Resolved:
-    cls = PREDICTORS.get(choice.method)
-    if cls is None:
-        known = ", ".join(sorted(PREDICTORS))
-        raise ConfigError(f"{where}: unknown method {choice.method!r} (known: {known})")
+def _resolve(where: str, choice: MethodChoice) -> Variant:
     try:
-        params = cls.Params(**choice.params)
-    except ValidationError as e:
-        raise ConfigError(f"{where}: bad params for {choice.method!r}: {e}") from e
-    return Resolved(cls(), params, params_hash(params))
+        variant = Variant.build(choice.method, choice.params)
+    except VariantError as e:
+        raise ConfigError(f"{where}: {e}") from e
+    # A trip update is stored under the tracker that sent the fix, so there is
+    # nowhere to put one for a trip without a vehicle.
+    if not runs_on_fixes(variant):
+        raise ConfigError(f"{where}: {choice.method!r} does not use vehicle positions")
+    return variant
 
 
 @dataclass(frozen=True)
 class Predictors:
     """Every config entry, resolved and validated up front."""
 
-    default: Resolved
-    feeds: dict[str, Resolved]
-    trackers: dict[str, Resolved]
+    default: Variant
+    feeds: dict[str, Variant]
+    trackers: dict[str, Variant]
 
-    def for_tracker(self, feed_name: str | None, nickname: str | None) -> Resolved:
+    @property
+    def needs(self) -> frozenset[Need]:
+        """Everything any entry's method needs."""
+        every = (self.default, *self.feeds.values(), *self.trackers.values())
+        return frozenset[Need]().union(*(v.meta.needs for v in every))
+
+    def for_tracker(self, feed_name: str | None, nickname: str | None) -> Variant:
         if feed_name is not None:
             tracker = self.trackers.get(f"{feed_name}/{nickname}")
             if tracker is not None:
@@ -109,8 +101,8 @@ def build(config: PredictorsConfig) -> Predictors:
 def load(path: str | None) -> Predictors:
     """Load and validate the config at `path`.
 
-    No path, or a path that does not exist, gives `gps` at default params for
-    every tracker. Anything else wrong raises `ConfigError` naming the file.
+    No path, or a path that does not exist, gives `DEFAULT_METHOD` at default
+    params for every tracker. Anything else wrong raises `ConfigError` naming the file.
     """
     if not path or not Path(path).exists():
         if path:

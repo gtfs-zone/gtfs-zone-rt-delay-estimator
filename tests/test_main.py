@@ -1,15 +1,20 @@
 import asyncio
 import json
 
+import pytest
+
 from gtfs_zone_rt_delay_estimator import config
+from gtfs_zone_rt_delay_estimator.engine import FIX_WINDOW, RUN_IDLE
 from gtfs_zone_rt_delay_estimator.main import (
-    HISTORY_WINDOW,
     SOURCE,
     Estimator,
     TrackerInfo,
+    sweep,
 )
-from gtfs_zone_rt_delay_estimator.predictors import params_hash
-from gtfs_zone_rt_delay_estimator.predictors.gps import GpsParams
+from gtfs_zone_rt_delay_estimator.predictors.gps import Gps, GpsParams
+from gtfs_zone_rt_delay_estimator.replay import replay
+from gtfs_zone_rt_delay_estimator.variants import Variant, params_hash
+from tests.feed_day import feed_day
 from tests.test_trip_math import THREE_STOPS, _epoch
 
 TRACKER = TrackerInfo(
@@ -137,25 +142,118 @@ def test_lookups_are_cached():
     assert calls["stops"] == [(7, "T1")]
 
 
-def test_history_holds_earlier_fixes_inside_the_window():
+def test_a_method_sees_earlier_fixes_inside_the_window():
     seen = []
 
-    class Spy:
-        name = "spy"
+    class Spy(Gps):
+        def predict(self, ctx, _params):
+            seen.append(ctx)
 
-        def predict(self, inp, _params):
-            seen.append(inp.history)
-
-    est, _ = _estimator()
-    est.predictors = config.Predictors(
-        default=config.Resolved(Spy(), GpsParams(), "x"), feeds={}, trackers={}
+    est, _ = _estimator(
+        config.Predictors(Variant("spy", Spy(), GpsParams()), feeds={}, trackers={})
     )
     redis = FakeRedis()
     t0 = _epoch(2026, 7, 24, 8, 0)
-    for dt in (0, 60, HISTORY_WINDOW + 30):
+    for dt in (0, 60, FIX_WINDOW + 30):
         _run(est, redis, _record(timestamp=t0 + dt))
-    assert [len(h) for h in seen] == [0, 1, 1]
-    assert seen[2][0].timestamp == t0 + 60
+    assert [len(c.earlier) for c in seen] == [0, 1, 1]
+    assert seen[2].earlier[0].timestamp == t0 + 60
+    # Undeclared needs stay out, and so does the secret.
+    assert seen[0].recent is None and seen[0].history is None
+    assert "abc123" not in repr(seen)
 
-    est.prune_history(t0 + 3 * HISTORY_WINDOW)
-    assert est._history == {}
+    # Later by the fleet's own fixes, another trip is all that is left.
+    later = t0 + 3 * RUN_IDLE
+    _run(est, redis, _record(trip_id="T2", timestamp=later))
+    est.prune(later)
+    [fleet] = est._fleets.values()
+    assert len(fleet._runs) == 1
+
+
+def test_a_tracker_with_a_fast_clock_does_not_erase_the_others():
+    est, _ = _estimator()
+    redis = FakeRedis()
+    now = _epoch(2026, 7, 24, 8, 17)
+    _run(est, redis, _record(timestamp=now))
+    _run(est, redis, _record(tracker_id="fast", timestamp=now + 90 * 86400))
+    est.prune(now)
+    [fleet] = est._fleets.values()
+    assert len(fleet._runs) == 2
+
+
+class ScanRedis(FakeRedis):
+    async def scan_iter(self, _pattern):
+        for key in [k for k in self.data if k.startswith("vehicle:")]:
+            yield key
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "{oops",
+        "[1, 2]",
+        "7",
+        "null",
+        "{}",
+        json.dumps(_record(timestamp="soon")),
+        json.dumps(_record(timestamp=float("inf"))),
+        json.dumps(_record(timestamp=None)),
+        json.dumps(_record(lat="north")),
+        json.dumps(_record(lat=None)),
+    ],
+)
+def test_a_bad_position_does_not_stop_the_sweep(raw):
+    est, _ = _estimator()
+    redis = ScanRedis()
+    redis.data["vehicle:bad"] = raw
+    redis.data["vehicle:good"] = json.dumps(_record())
+    asyncio.run(sweep(est, redis, {}))
+    assert [k for k in redis.data if k.startswith("trip_update:")] == [
+        "trip_update:abc123:T1:20260724"
+    ]
+
+
+def test_live_predictions_equal_the_replay():
+    """The same fixes, through the worker one record at a time."""
+    day = feed_day()
+    for method in ("gps", "last-stop"):
+        variant = Variant.build(method)
+        [replayed] = replay(day, [variant])
+        latest = {}
+        for i in range(len(replayed)):
+            key = (replayed.trip[i], replayed.stop[i])
+            latest.setdefault(key, []).append(
+                (replayed.timestamp[i], replayed.arrival[i], replayed.departure[i])
+            )
+
+        stops = {t.trip_id: t.stops for t in day.trips}
+        est = Estimator(
+            config.Predictors(variant, feeds={}, trackers={}),
+            lambda _: TrackerInfo("f", "n", 7, "UTC"),
+            lambda _, trip_id, stops=stops: stops[trip_id],
+        )
+        compared = 0
+        for r in day.fixes:
+            redis = FakeRedis()
+            trip = day.trips[r.trip]
+            fix = r.fix
+            _run(
+                est,
+                redis,
+                {
+                    "tracker_id": day.vehicles[r.vehicle],
+                    "trip_id": trip.trip_id,
+                    "lat": fix.lat,
+                    "lon": fix.lon,
+                    "timestamp": fix.timestamp,
+                    "bearing": fix.bearing,
+                    "speed": fix.speed,
+                },
+            )
+            for raw in redis.data.values():
+                for u in json.loads(raw)["stop_time_updates"]:
+                    rows = latest[r.trip, u["stop_sequence"] - 1]
+                    now = [row for row in rows if row[0] <= fix.timestamp][-1]
+                    assert now[1:] == (u["arrival_time"], u["departure_time"])
+                    compared += 1
+        assert compared > 100

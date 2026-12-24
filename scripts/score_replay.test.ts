@@ -1,18 +1,18 @@
 /**
- * Scores replayed packages against the recorded ones with rt-accuracy's own
- * scorer. Run from a gtfs-zone-rt-accuracy checkout, so its node_modules and
- * src/metrics are used without adding files to it:
+ * Scores replayed variants against the recorded producers with rt-accuracy's
+ * own scorer. Run from a gtfs-zone-rt-accuracy checkout, so its node_modules
+ * and src/metrics are used without adding files to it:
  *
- *   SCORE_OUT=out SCORE_FEED=columbia-county SCORE_PRODUCER=estimator-gps \
+ *   SCORE_OUT=out SCORE_FEED=columbia-county SCORE_VARIANTS=one,another \
  *     node_modules/.bin/vitest run --globals \
  *     --root ../gtfs-zone-rt-delay-estimator/scripts score_replay
  *
- * SCORE_OUT is the replay_tides.py --out directory: it reads
- * source/<feed>/<date>/, <producer>/<feed>/<date>/ and gtfs/<feed>/*.zip.
- * SCORE_DATES (optional) is a comma list of dates to keep. SCORE_ACCURACY
- * points at the rt-accuracy checkout (default: the working directory).
- * Prints MAE, p90 and bias in minutes by horizon and route, and writes the
- * report to <out>/score-<feed>-<producer>.json.
+ * SCORE_OUT is the gtfs-zone-rt-replay --out directory: it reads
+ * tides/<feed>/<date>/, predictions/<variant>.csv in there and
+ * gtfs/<feed>/*.zip. SCORE_DATES (optional) is a comma list of dates to keep.
+ * SCORE_ACCURACY points at the rt-accuracy checkout (default: the working
+ * directory). Prints MAE, p90 and bias in minutes by horizon and route, and
+ * writes the report to <out>/score-<feed>.json.
  */
 import { readdirSync, readFileSync, existsSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -24,12 +24,13 @@ type Row = Record<string, string | undefined>;
 const accuracy = resolve(process.env.SCORE_ACCURACY ?? process.cwd());
 const out = resolve(accuracy, process.env.SCORE_OUT ?? 'out');
 const feed = process.env.SCORE_FEED ?? '';
-const producer = process.env.SCORE_PRODUCER ?? 'estimator-gps';
+const variants = (process.env.SCORE_VARIANTS ?? '').split(',').filter(Boolean);
 const keep = process.env.SCORE_DATES?.split(',').filter(Boolean);
 
 const req = createRequire(join(accuracy, 'package.json'));
 const Papa = req('papaparse') as {
   parse<T>(s: string, o: object): { data: T[] };
+  parse<T>(s: string, o: { chunk: (r: { data: T[] }) => void }): void;
 };
 const { unzipSync, strFromU8 } = req('fflate') as {
   unzipSync(d: Uint8Array, o?: object): Record<string, Uint8Array>;
@@ -43,9 +44,16 @@ function parse(text: string): Row[] {
   }).data;
 }
 
-function table(dir: string, name: string): Row[] {
-  const path = join(dir, `${name}.csv`);
-  return existsSync(path) ? parse(readFileSync(path, 'utf8')) : [];
+/** Passes on a table's rows in batches, since a day has millions of them. */
+function stream(path: string, rows: (batch: Row[]) => void): void {
+  if (existsSync(path)) {
+    Papa.parse<Row>(readFileSync(path, 'utf8'), {
+      header: true,
+      skipEmptyLines: true,
+      chunkSize: 4 << 20,
+      chunk: (r) => rows(r.data),
+    } as { chunk: (r: { data: Row[] }) => void });
+  }
 }
 
 function dates(dir: string): string[] {
@@ -85,27 +93,26 @@ test('score replay', async () => {
   const { DatasetBuilder, TABLE_ORDER } = await import(`${metrics}/dataset.ts`);
   const { score } = await import(`${metrics}/score.ts`);
 
-  const recorded = dates(join(out, 'source', feed));
-  const replayed = new Set(dates(join(out, producer, feed)));
-  const both = recorded.filter((d) => replayed.has(d));
-  expect(both.length).toBeGreaterThan(0);
+  const base = join(out, 'tides', feed);
+  const file = (d: string, v: string) =>
+    join(base, d, 'predictions', `${v}.csv`);
+  const days = dates(base).filter((d) =>
+    variants.every((v) => existsSync(file(d, v)))
+  );
+  expect(variants.length).toBeGreaterThan(0);
+  expect(days.length).toBeGreaterThan(0);
 
   const builder = new DatasetBuilder(false);
-  for (const d of both) {
-    for (const [dir, fixes] of [
-      [join(out, 'source', feed, d), true],
-      [join(out, producer, feed, d), false],
-    ] as const) {
-      builder.beginPackage('predictions');
-      for (const name of TABLE_ORDER) {
-        // Fixes come from the recorded package only, so the gps baseline
-        // does not see each one twice.
-        const rows =
-          name === 'vehicle_locations' && !fixes ? [] : table(dir, name);
-        builder.rows(name, rows);
+  for (const d of days) {
+    builder.beginPackage('predictions');
+    for (const name of TABLE_ORDER) {
+      const add = (batch: Row[]) => builder.rows(name, batch);
+      stream(join(base, d, `${name}.csv`), add);
+      if (name === 'stop_time_predictions') {
+        variants.forEach((v) => stream(file(d, v), add));
       }
-      builder.endPackage();
     }
+    builder.endPackage();
   }
   const data = builder.finish();
   const { stops, tz } = gtfsStops();
@@ -113,7 +120,7 @@ test('score replay', async () => {
 
   const names: string[] = report.producers;
   const lines = [
-    `${feed}: ${both[0]}..${both[both.length - 1]} (${both.length} days, ` +
+    `${feed}: ${days[0]}..${days[days.length - 1]} (${days.length} days, ` +
       `${report.counts.samples} samples)`,
     '',
     `| Group | ${names.join(' | ')} |`,
@@ -139,7 +146,7 @@ test('score replay', async () => {
   }
   console.log(lines.join('\n'));
   writeFileSync(
-    join(out, `score-${feed}-${producer}.json`),
+    join(out, `score-${feed}.json`),
     JSON.stringify(report, null, 1)
   );
 }, 600_000);

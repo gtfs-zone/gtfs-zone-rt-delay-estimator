@@ -5,16 +5,23 @@ requires-python = ">=3.13"
 description = "Redis worker that turns live vehicle positions into GTFS-RT Trip Updates"
 license = "AGPL-3.0-or-later"
 dependencies = [
-    "psycopg2-binary>=2.9",
-    "redis[hiredis]>=5.2",
-    "shapely>=2.1.2",
-    "sqlmodel>=0.0.21",
-    "gtfs-zone-db-models",
-    "tzdata>=2026.4",
-    "sqlalchemy>=2",
     "pydantic>=2.12",
     "pyyaml>=6.0",
+    "tzdata>=2026.4",
 ]
+
+[project.optional-dependencies]
+# The live worker (`main.py`). The base install covers methods and replay.
+live = [
+    "gtfs-zone-db-models",
+    "psycopg2-binary>=2.9",
+    "redis[hiredis]>=5.2",
+    "sqlalchemy>=2",
+    "sqlmodel>=0.0.21",
+]
+
+[project.scripts]
+gtfs-zone-rt-replay = "gtfs_zone_rt_delay_estimator.cli:main"
 
 [tool.uv.sources]
 gtfs-zone-db-models = { git = "https://github.com/gtfs-zone/gtfs-zone-db-models.git", tag = "v0.4.0" }
@@ -50,8 +57,25 @@ select = ["E", "F", "I", "UP", "B", "SIM", "ANN", "TC", "RUF"]
 [tool.vulture]
 paths = ["src"]
 # Used only through a framework: routes, validators, tasks, ORM fields
-ignore_decorators = ["@app.*", "@router.*", "@field_validator", "@model_validator"]
-ignore_names = ["cls", "model_config"]
+ignore_decorators = ["@method", "@app.*", "@router.*", "@field_validator", "@model_validator"]
+ignore_names = [
+    "cls",
+    "model_config",
+    # Offered to methods, whether or not one uses them now
+    "dwells",
+    "rollout",
+    "seconds",
+    # Fields of methods.json and of what fills it
+    "authors",
+    "de",
+    "description",
+    "en",
+    "fr",
+    "generator",
+    "license",
+    "project",
+    "schema_version",
+]
 
 [tool.deptry]
 per_rule_ignores.DEP002 = [

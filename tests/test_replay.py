@@ -1,21 +1,20 @@
 import csv
-import importlib.util
+import io
 import json
 import zipfile
 from datetime import UTC, datetime
-from pathlib import Path
 
 import pytest
 
-from gtfs_zone_rt_delay_estimator.main import TRIP_UPDATE_TTL
-from gtfs_zone_rt_delay_estimator.predictors import params_hash
-from gtfs_zone_rt_delay_estimator.predictors.gps import GpsParams
-
-_spec = importlib.util.spec_from_file_location(
-    "replay_tides", Path(__file__).parent.parent / "scripts" / "replay_tides.py"
+from gtfs_zone_rt_delay_estimator.engine import SCHEDULE_LEAD, TRIP_UPDATE_TTL
+from gtfs_zone_rt_delay_estimator.replay import (
+    PREDICTION_COLUMNS,
+    FeedDay,
+    replay,
+    write_csv,
 )
-replay_tides = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(replay_tides)
+from gtfs_zone_rt_delay_estimator.timestamps import iso
+from gtfs_zone_rt_delay_estimator.variants import Variant
 
 D = "2026-07-24"
 # Stops 0.1 degrees of latitude apart, scheduled 10 min apart (UTC zone).
@@ -116,32 +115,43 @@ def _package(tmp_path):
     return pkg
 
 
+def _replay(package, gtfs, *variants):
+    day = FeedDay.load(package, gtfs)
+    out = []
+    for predictions in replay(day, variants):
+        text = io.StringIO()
+        write_csv(predictions, text)
+        rows = list(csv.DictReader(io.StringIO(text.getvalue())))
+        assert len(rows) == len(predictions)
+        out.append(rows)
+    return out
+
+
 @pytest.fixture
-def rows(tmp_path):
-    pkg = _package(tmp_path)
-    return replay_tides.replay(
-        pkg,
-        tmp_path / "gtfs.zip",
-        replay_tides.PREDICTORS["gps"](),
-        GpsParams(),
-        "estimator-gps",
-    )
+def package(tmp_path):
+    return _package(tmp_path)
+
+
+@pytest.fixture
+def rows(tmp_path, package):
+    [rows] = _replay(package, tmp_path / "gtfs.zip", Variant.build("gps"))
+    return rows
 
 
 def _stop(rows, trip, seq):
     return [
         r
         for r in rows
-        if r["trip_id_performed"] == trip and r["trip_stop_sequence"] == seq
+        if r["trip_id_performed"] == trip and r["trip_stop_sequence"] == str(seq)
     ]
 
 
 def test_rows_carry_the_producer_and_keys(rows):
-    assert {r["producer"] for r in rows} == {"estimator-gps"}
+    assert {r["producer"] for r in rows} == {"gtfs.zone/gps"}
     assert {r["trip_id_performed"] for r in rows} == {"T1", "T2"}
     first = _stop(rows, "T1", 2)[0]
     assert first["prediction_timestamp"] == _iso(8, 7)
-    assert first["scheduled_stop_sequence"] == 2
+    assert first["scheduled_stop_sequence"] == "2"
     assert first["stop_id"] == "S1"
     assert first["predicted_arrival_time"] == _iso(8, 12)
 
@@ -167,48 +177,68 @@ def test_an_unserved_stop_is_withdrawn_when_it_leaves(rows):
 
 def test_a_gap_past_the_ttl_withdraws_at_expiry(rows):
     stop3 = _stop(rows, "T2", 3)
-    expiry = replay_tides.iso(_epoch(9, 5) + TRIP_UPDATE_TTL)
+    expiry = iso(_epoch(9, 5) + TRIP_UPDATE_TTL)
     assert [r["prediction_timestamp"] for r in stop3] == [
         _iso(9, 5),
         expiry,
         _iso(9, 15),
-        replay_tides.iso(_epoch(9, 15) + TRIP_UPDATE_TTL),
+        iso(_epoch(9, 15) + TRIP_UPDATE_TTL),
     ]
     assert stop3[1]["predicted_arrival_time"] == ""
 
 
-def test_write_package(tmp_path, rows):
-    pkg = tmp_path / "pkg"
-    dest = tmp_path / "out"
-    params = GpsParams(depart_dist=150)
-    replay_tides.write_package(pkg, dest, rows, "gps", params, "estimator-gps")
-    assert (dest / "vehicle_locations.csv").read_text() == (
-        pkg / "vehicle_locations.csv"
-    ).read_text()
-    with (dest / "stop_time_predictions.csv").open() as f:
-        written = list(csv.DictReader(f))
-    assert len(written) == len(rows)
-    assert list(written[0]) == replay_tides.PREDICTION_COLUMNS
-    meta = json.loads((dest / "datapackage.json").read_text())["gtfs_zone"]
-    assert meta["method"] == "gps"
-    assert meta["params"]["depart_dist"] == 150
-    assert meta["params_hash"] == params_hash(params)
-    assert meta["counts"]["stop_time_predictions"] == len(rows)
-
-
-def test_parse_dates():
-    days = replay_tides.parse_dates("2026-10-30..2026-11-02")
-    assert [d.isoformat() for d in days] == [
-        "2026-10-30",
-        "2026-10-31",
-        "2026-11-01",
-        "2026-11-02",
+def test_rows_are_sorted_and_have_the_tides_columns(rows):
+    keys = [
+        (
+            r["trip_id_performed"],
+            int(r["trip_stop_sequence"]),
+            r["prediction_timestamp"],
+        )
+        for r in rows
     ]
-    assert len(replay_tides.parse_dates("2026-10-30")) == 1
+    assert keys == sorted(keys)
+    assert tuple(rows[0]) == PREDICTION_COLUMNS
+    assert {r["vehicle_id"] for r in rows if r["predicted_arrival_time"]} == {"v"}
 
 
-def test_parse_params(tmp_path):
-    assert replay_tides.parse_params('{"depart_dist": 1}') == {"depart_dist": 1}
-    path = tmp_path / "p.json"
-    path.write_text('{"floor_early": false}')
-    assert replay_tides.parse_params(str(path)) == {"floor_early": False}
+def test_a_method_without_fixes_covers_trips_nobody_tracked(tmp_path, package):
+    path = package / "vehicle_locations.csv"
+    kept = [r for r in path.read_text().splitlines() if ",T2," not in r]
+    path.write_text("\n".join(kept) + "\n")
+    gps, schedule = _replay(
+        package, tmp_path / "gtfs.zip", Variant.build("gps"), Variant.build("schedule")
+    )
+    assert {r["trip_id_performed"] for r in gps} == {"T1"}
+    assert {r["trip_id_performed"] for r in schedule} == {"T1", "T2"}
+    [row] = _stop(schedule, "T2", 2)
+    assert row["predicted_arrival_time"] == _iso(9, 10)
+    assert row["prediction_timestamp"] == iso(_epoch(9, 0) - SCHEDULE_LEAD)
+    assert row["vehicle_id"] == ""
+
+
+def test_cells_are_quoted_when_they_must_be(tmp_path, package):
+    for name in ("trips_performed", "stop_visits", "vehicle_locations"):
+        path = package / f"{name}.csv"
+        lines = path.read_text().replace("T1", '"T,1"').splitlines()
+        path.write_text("\n".join(lines) + "\n")
+    with zipfile.ZipFile(tmp_path / "gtfs.zip") as zf:
+        files = {n: zf.read(n).decode() for n in zf.namelist()}
+    files["stop_times.txt"] = files["stop_times.txt"].replace("T1", '"T,1"')
+    with zipfile.ZipFile(tmp_path / "quoted.zip", "w") as zf:
+        for name, text in files.items():
+            zf.writestr(name, text)
+    [rows] = _replay(package, tmp_path / "quoted.zip", Variant.build("gps"))
+    assert {r["trip_id_performed"] for r in rows} == {"T,1", "T2"}
+    assert {r["trip_id_scheduled"] for r in rows} == {"T,1", "T2"}
+
+
+def test_last_stop_keeps_the_delay_of_the_last_departure(tmp_path, package):
+    [rows] = _replay(package, tmp_path / "gtfs.zip", Variant.build("last-stop"))
+    # 08:07, nothing left yet: the origin departure is 7 min late.
+    first = _stop(rows, "T1", 3)[0]
+    assert first["prediction_timestamp"] == _iso(8, 7)
+    assert first["predicted_arrival_time"] == _iso(8, 27)
+    # No prediction is ever in the past.
+    for r in rows:
+        if r["predicted_arrival_time"]:
+            assert r["predicted_arrival_time"] >= r["prediction_timestamp"]

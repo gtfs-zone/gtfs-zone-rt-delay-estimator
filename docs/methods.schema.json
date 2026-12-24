@@ -1,0 +1,305 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "CreditEntry": {
+      "additionalProperties": false,
+      "description": "Where a method's idea comes from.",
+      "properties": {
+        "project": {
+          "title": "Project",
+          "type": "string"
+        },
+        "authors": {
+          "title": "Authors",
+          "type": "string"
+        },
+        "license": {
+          "title": "License",
+          "type": "string"
+        },
+        "url": {
+          "title": "Url",
+          "type": "string"
+        },
+        "idea": {
+          "description": "What was taken from it, in English.",
+          "title": "Idea",
+          "type": "string"
+        }
+      },
+      "required": [
+        "project",
+        "authors",
+        "license",
+        "url",
+        "idea"
+      ],
+      "title": "CreditEntry",
+      "type": "object"
+    },
+    "Generator": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version"
+      ],
+      "title": "Generator",
+      "type": "object"
+    },
+    "MethodEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "description": "Raised when the output changes for the same input.",
+          "minimum": 1,
+          "title": "Version",
+          "type": "integer"
+        },
+        "name": {
+          "$ref": "#/$defs/Text"
+        },
+        "summary": {
+          "$ref": "#/$defs/Text"
+        },
+        "needs": {
+          "items": {
+            "$ref": "#/$defs/Need"
+          },
+          "title": "Needs",
+          "type": "array"
+        },
+        "params": {
+          "items": {
+            "$ref": "#/$defs/ParamEntry"
+          },
+          "title": "Params",
+          "type": "array"
+        },
+        "credits": {
+          "items": {
+            "$ref": "#/$defs/CreditEntry"
+          },
+          "minItems": 1,
+          "title": "Credits",
+          "type": "array"
+        }
+      },
+      "required": [
+        "version",
+        "name",
+        "summary",
+        "needs",
+        "params",
+        "credits"
+      ],
+      "title": "MethodEntry",
+      "type": "object"
+    },
+    "Need": {
+      "description": "What a method is given beyond its trip's schedule, which all methods get.\n\nA method that needs FIXES runs on every fix. One that does not runs once per\ntrip, before the trip starts (`engine.SCHEDULE_LEAD`).",
+      "enum": [
+        "schedule",
+        "fixes",
+        "recent",
+        "history"
+      ],
+      "title": "Need",
+      "type": "string"
+    },
+    "ParamEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "boolean",
+            "integer",
+            "number",
+            "string"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "default": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "null for a param that is off.",
+          "title": "Default"
+        },
+        "unit": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Such as m, m/s, s or deg.",
+          "title": "Unit"
+        },
+        "description": {
+          "$ref": "#/$defs/Text"
+        }
+      },
+      "required": [
+        "name",
+        "type",
+        "default",
+        "unit",
+        "description"
+      ],
+      "title": "ParamEntry",
+      "type": "object"
+    },
+    "Text": {
+      "additionalProperties": false,
+      "description": "The same text in each language of the app.",
+      "properties": {
+        "en": {
+          "title": "En",
+          "type": "string"
+        },
+        "fr": {
+          "title": "Fr",
+          "type": "string"
+        },
+        "de": {
+          "title": "De",
+          "type": "string"
+        }
+      },
+      "required": [
+        "en",
+        "fr",
+        "de"
+      ],
+      "title": "Text",
+      "type": "object"
+    },
+    "VariantEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+          "title": "Id",
+          "type": "string"
+        },
+        "producer": {
+          "description": "The producer column of its predictions.",
+          "pattern": "^gtfs.zone/",
+          "title": "Producer",
+          "type": "string"
+        },
+        "method": {
+          "description": "A key of `methods`.",
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+          "title": "Method",
+          "type": "string"
+        },
+        "params": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "description": "Every param of the method, defaults included.",
+          "title": "Params",
+          "type": "object"
+        },
+        "params_hash": {
+          "pattern": "^[0-9a-f]{8}$",
+          "title": "Params Hash",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "producer",
+        "method",
+        "params",
+        "params_hash"
+      ],
+      "title": "VariantEntry",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "The document. Readers ignore a `schema_version` they do not know.",
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "generator": {
+      "$ref": "#/$defs/Generator"
+    },
+    "methods": {
+      "patternProperties": {
+        "^[a-z0-9]+(-[a-z0-9]+)*$": {
+          "$ref": "#/$defs/MethodEntry"
+        }
+      },
+      "title": "Methods",
+      "type": "object"
+    },
+    "variants": {
+      "items": {
+        "$ref": "#/$defs/VariantEntry"
+      },
+      "title": "Variants",
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema_version",
+    "generator",
+    "methods",
+    "variants"
+  ],
+  "title": "Manifest",
+  "type": "object"
+}
