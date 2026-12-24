@@ -73,6 +73,7 @@ def tables():
                     "service_date": D,
                     "trip_id_performed": trip,
                     "trip_stop_sequence": str(i + 1),
+                    "scheduled_stop_sequence": str(i + 1),
                     "stop_id": f"S{i}",
                     "schedule_arrival_time": due,
                     "schedule_departure_time": due,
@@ -102,7 +103,9 @@ def tables():
 
 
 def gtfs():
-    return gtfs_zip({trip: start for trip, (start, _, _) in TRIPS.items()})
+    """The GTFS has T4 an hour late, which its stop_visits correct."""
+    starts = {trip: start for trip, (start, _, _) in TRIPS.items()}
+    return gtfs_zip({**starts, "T4": starts["T4"] + 3600})
 
 
 def feed_day(until=None):
@@ -110,7 +113,9 @@ def feed_day(until=None):
     performed, visits, locations = tables()
     if until is not None:
         locations = [r for r in locations if r["event_timestamp"] < iso(until)]
-        visits = []
+        # The schedule is known in advance, what happened is not.
+        unseen = {"actual_arrival_time": "", "actual_departure_time": ""}
+        visits = [{**r, **unseen} for r in visits]
     return FeedDay.from_rows(performed, visits, locations, gtfs())
 
 

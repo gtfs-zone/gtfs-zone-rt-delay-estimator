@@ -16,7 +16,9 @@ contract and the env vars are in [README.md](README.md).
   `replay.py` (archived days) both go through its `Fleet`, so change it, not
   one of them.
 - `stop_events.py`: finds stop arrivals and departures from the fixes alone.
-  `stop_visits` never reach a method for the day being replayed.
+  For the day being replayed, only the scheduled times of `stop_visits` reach a
+  method, never the actual ones. They replace the GTFS times of trips the archive
+  corrected; the live worker has no such correction.
 - `history.py`, `segments.py`: travel times of earlier days and of today.
 - `manifest.py`: `methods.json`, documented in `docs/methods-json.md`. After
   changing it or a method's credits, run `uv run scripts/write_docs.py`.
