@@ -10,6 +10,7 @@ from gtfs_zone_rt_delay_estimator.trip_math import (
     compute_progress,
     find_segment_and_ratio,
     parse_gtfs_time,
+    scheduled_position,
     scheduled_span,
 )
 from gtfs_zone_rt_delay_estimator.trip_math import (
@@ -370,6 +371,46 @@ def test_loop_trip_back_at_origin_is_not_held():
     ]
     assert compute_progress(_north(20), -73.0, EIGHT - 60, stops).next_index == 0
     assert compute_progress(_north(20), -73.0, EIGHT + 19 * 60, stops).next_index != 0
+
+
+def _out_and_back():
+    """A, B, A, B, C 10 min apart, from 08:00."""
+    lats = {"A": 45.0, "B": 45.1, "C": 45.2}
+    return [
+        {
+            "stop_sequence": i,
+            "stop_id": s,
+            "stop_lat": lats[s],
+            "stop_lon": -73.0,
+            "arrival_time": f"08:{10 * i:02d}:00",
+            "departure_time": f"08:{10 * i + 2:02d}:00",
+        }
+        for i, s in enumerate("ABABC")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("minutes", "position"),
+    [(-5, 0), (1, 0), (6, 0.5), (10, 1), (11, 1), (16, 1.5), (40, 4), (99, 4)],
+)
+def test_scheduled_position(minutes, position):
+    assert scheduled_position(_out_and_back(), EIGHT + 60 * minutes) == position
+
+
+def test_limits_pick_the_pass_the_schedule_allows():
+    stops, limits = _out_and_back(), {"max_early": 300, "max_late": 300}
+
+    def next_index(minutes, **limits):
+        at = EIGHT + 60 * minutes
+        return compute_progress(45.05, -73.0, at, stops, **limits).next_index
+
+    assert [next_index(m) for m in (6, 16, 26)] == [1, 1, 1]
+    assert [next_index(m, **limits) for m in (6, 16, 26)] == [1, 2, 3]
+
+
+def test_a_vehicle_far_off_before_it_can_have_left_is_held_at_the_origin():
+    progress = compute_progress(45.05, -73.0, EIGHT - 600, _out_and_back(), max_early=0)
+    assert (progress.delay, progress.next_index) == (0, 0)
 
 
 # ---------------------------------------------------------------------------

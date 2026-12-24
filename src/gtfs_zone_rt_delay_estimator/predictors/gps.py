@@ -68,6 +68,26 @@ class GpsParams(PredictorParams):
         de="Annehmen, dass ein verfrühtes Fahrzeug am nächsten Halt wartet, "
         "sodass spätere Halte nie verfrüht vorhergesagt werden.",
     )
+    max_early: float | None = param(
+        None,
+        unit="s",
+        en="How early a vehicle can be. Its position is only looked for on the part "
+        "of the trip this allows, which tells apart the passes of a loop. Empty "
+        "for no limit.",
+        fr="Avance maximale d'un véhicule. Sa position n'est cherchée que sur la "
+        "partie du trajet que cela permet, ce qui distingue les passages d'une "
+        "boucle. Vide : sans limite.",
+        de="Größte mögliche Verfrühung. Die Position wird nur auf dem Teil der Fahrt "
+        "gesucht, den sie zulässt; das unterscheidet die Durchfahrten einer "
+        "Schleife. Leer: keine Grenze.",
+    )
+    max_late: float | None = param(
+        None,
+        unit="s",
+        en="How late a vehicle can be, used like the limit above.",
+        fr="Retard maximal d'un véhicule, utilisé comme la limite ci-dessus.",
+        de="Größte mögliche Verspätung, verwendet wie die Grenze oben.",
+    )
 
 
 @method
@@ -107,6 +127,8 @@ class Gps:
             depart_dist_moving=params.depart_dist_moving,
             moving_speed=params.moving_speed,
             heading_tolerance=params.heading_tolerance,
+            max_early=params.max_early,
+            max_late=params.max_late,
         )
         if progress is None:
             return None
