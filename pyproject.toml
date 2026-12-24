@@ -20,6 +20,9 @@ live = [
     "sqlmodel>=0.0.21",
 ]
 
+[project.scripts]
+gtfs-zone-rt-replay = "gtfs_zone_rt_delay_estimator.cli:main"
+
 [tool.uv.sources]
 gtfs-zone-db-models = { git = "https://github.com/gtfs-zone/gtfs-zone-db-models.git", tag = "v0.4.0" }
 
@@ -72,8 +75,6 @@ ignore_names = [
     "license",
     "project",
     "schema_version",
-    "url",
-    "version",
 ]
 
 [tool.deptry]

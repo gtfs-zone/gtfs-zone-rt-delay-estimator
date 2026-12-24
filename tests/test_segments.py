@@ -1,3 +1,10 @@
+from datetime import date
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from gtfs_zone_rt_delay_estimator.history import load_history, newest_history_date
+from gtfs_zone_rt_delay_estimator.replay import replay
 from gtfs_zone_rt_delay_estimator.segments import (
     Dwell,
     History,
@@ -5,7 +12,10 @@ from gtfs_zone_rt_delay_estimator.segments import (
     SegmentRun,
     StopEvent,
 )
-from tests.feed_day import MIDNIGHT
+from gtfs_zone_rt_delay_estimator.variants import Variant
+from tests.feed_day import MIDNIGHT, feed_day, tables
+
+UTC = ZoneInfo("UTC")
 
 
 def _event(run, index, kind, time, delay=0):
@@ -62,3 +72,45 @@ def test_history_gives_back_what_went_in():
     assert history.latest_base == 86400
     assert history.memo(segment, "n", len) == 2
     assert history.memo(segment, "n", lambda _: "recomputed") == 2
+
+
+def test_history_from_stop_visits():
+    _, visits, _ = tables()
+    day = date(2026, 7, 26)
+    history = load_history([(date(2026, 7, 24), visits)], day, UTC)
+    runs = history.runs(("S1", "S2"))
+    assert [r.seconds for r in runs] == [180, 234, 144, 198]
+    assert {r.scheduled for r in runs} == {180}
+    assert {r.base_epoch for r in runs} == {MIDNIGHT}
+    assert len(history.dwells("S1")) == 4 and history.dwells("S0") == []
+
+
+def test_history_skips_unseen_stops():
+    _, visits, _ = tables()
+    visits[2].update(actual_arrival_time="", actual_departure_time="")
+    history = load_history([(date(2026, 7, 24), visits)], date(2026, 7, 26), UTC)
+    assert len(history.runs(("S1", "S2"))) == 3
+    assert history.runs(("S1", "S3")) == []
+
+
+def test_history_ends_before_the_build_lag():
+    day = date(2026, 7, 26)
+    assert newest_history_date(day) == date(2026, 7, 24)
+    assert newest_history_date(day, build_lag_days=3) == date(2026, 7, 22)
+    with pytest.raises(ValueError, match="2026-07-25"):
+        load_history([(date(2026, 7, 25), [])], day, UTC)
+
+
+def test_replay_refuses_history_of_its_own_day(monkeypatch):
+    variant = Variant.build("schedule")
+    needs = frozenset({"schedule", "history"})
+    monkeypatch.setattr(type(variant.method), "meta", _with(variant.meta, needs))
+    today = History([("S1", Dwell(MIDNIGHT, MIDNIGHT + 5, MIDNIGHT))])
+    with pytest.raises(ValueError, match="history"):
+        replay(feed_day(), [variant], today)
+
+
+def _with(meta, needs):
+    return type(meta)(
+        meta.id, meta.version, meta.name, meta.summary, needs, meta.credits
+    )

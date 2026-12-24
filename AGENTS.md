@@ -10,13 +10,28 @@ The loop is `run()` in `src/gtfs_zone_rt_delay_estimator/main.py`; the
 projection and interpolation math is in `trip_math.py`. The flow, the Redis
 contract and the env vars are in [README.md](README.md).
 
+- `predictors/`: one file per method, found by the registry. No other code
+  names a method, except `DEFAULT_METHOD` in `config.py`.
+- `engine.py`: turns fixes into what a method sees. `main.py` (live) and
+  `replay.py` (archived days) both go through its `Fleet`, so change it, not
+  one of them.
+- `stop_events.py`: finds stop arrivals and departures from the fixes alone.
+  `stop_visits` never reach a method for the day being replayed.
+- `history.py`, `segments.py`: travel times of earlier days and of today.
+- `manifest.py`: `methods.json`, documented in `docs/methods-json.md`. After
+  changing it or a method's credits, run `uv run scripts/write_docs.py`.
+- Only `main.py` may import Redis, SQLAlchemy or the ORM models: they are in the
+  `live` extra, and rt-archive installs without it.
+
+Rules for the live worker:
+
 - Position records already carry a resolved `trip_id`. Do not re-resolve it.
 - A trip's service day comes from `service_day_base()`, never the fix's own
   calendar date: GTFS times run past `24:00:00`.
 - Every prediction carries an **absolute epoch** arrival/departure alongside the
   delay. Traccar vehicles have no `stop_id`, so consumers place them from the
   soonest future prediction time; a delay alone leaves them unplaceable.
-- Delay is propagated as a constant for the rest of the trip, floored at 0
+- `gps` propagates the delay as a constant for the rest of the trip, floored at 0
   after the next arrival (vehicles hold rather than run early), and a vehicle
   is held at the origin until `has_departed()`.
 - `_should_write` only overwrites an empty slot or one carrying our own

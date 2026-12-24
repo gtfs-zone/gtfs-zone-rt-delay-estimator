@@ -28,6 +28,9 @@ from gtfs_zone_rt_delay_estimator.variants import Variant
 TRIP_UPDATE_TTL = 300
 # Seconds of a trip's own fixes that a method sees.
 FIX_WINDOW = 600
+# Seconds before its first scheduled time that a trip gets the predictions of
+# methods that need no fix. The longest horizon rt-accuracy scores.
+SCHEDULE_LEAD = 3 * 3600
 # Seconds without a fix after which a live trip run is forgotten.
 RUN_IDLE = 6 * 3600
 # Seconds after its midnight that a service day's events are kept.
@@ -154,6 +157,28 @@ class Fleet:
                 history=self._history,
             )
         )
+
+    def before_start(
+        self, variant: Variant, trip_id: str, stops: list[dict], base_epoch: int
+    ) -> tuple[int, Prediction | None] | None:
+        """Run a variant that needs no fix, for a trip that has not started.
+
+        Returns when that is and what it predicts, or None for an untimed trip.
+        """
+        span = scheduled_span(stops)
+        if span is None:
+            return None
+        self._run_ids += 1
+        now = base_epoch + span[0] - SCHEDULE_LEAD
+        ctx = Context(
+            now=now,
+            run=self._run_ids,
+            trip_id=trip_id,
+            base_epoch=base_epoch,
+            stops=stops,
+            history=self._history,
+        )
+        return now, _predict(variant, ctx)
 
     def prune(self, now: int) -> None:
         """Forget trip runs and service days that are over."""

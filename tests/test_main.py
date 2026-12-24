@@ -5,7 +5,9 @@ from gtfs_zone_rt_delay_estimator import config
 from gtfs_zone_rt_delay_estimator.engine import FIX_WINDOW, RUN_IDLE
 from gtfs_zone_rt_delay_estimator.main import SOURCE, Estimator, TrackerInfo
 from gtfs_zone_rt_delay_estimator.predictors.gps import Gps, GpsParams
+from gtfs_zone_rt_delay_estimator.replay import replay
 from gtfs_zone_rt_delay_estimator.variants import Variant, params_hash
+from tests.feed_day import feed_day
 from tests.test_trip_math import THREE_STOPS, _epoch
 
 TRACKER = TrackerInfo(
@@ -156,3 +158,49 @@ def test_a_method_sees_earlier_fixes_inside_the_window():
     est.prune(t0 + 3 * RUN_IDLE)
     [fleet] = est._fleets.values()
     assert fleet._runs == {}
+
+
+def test_live_predictions_equal_the_replay():
+    """The same fixes, through the worker one record at a time."""
+    day = feed_day()
+    for method in ("gps", "last-stop"):
+        variant = Variant.build(method)
+        [replayed] = replay(day, [variant])
+        latest = {}
+        for i in range(len(replayed)):
+            key = (replayed.trip[i], replayed.stop[i])
+            latest.setdefault(key, []).append(
+                (replayed.timestamp[i], replayed.arrival[i], replayed.departure[i])
+            )
+
+        stops = {t.trip_id: t.stops for t in day.trips}
+        est = Estimator(
+            config.Predictors(variant, feeds={}, trackers={}),
+            lambda _: TrackerInfo("f", "n", 7, "UTC"),
+            lambda _, trip_id, stops=stops: stops[trip_id],
+        )
+        compared = 0
+        for r in day.fixes:
+            redis = FakeRedis()
+            trip = day.trips[r.trip]
+            fix = r.fix
+            _run(
+                est,
+                redis,
+                {
+                    "tracker_id": day.vehicles[r.vehicle],
+                    "trip_id": trip.trip_id,
+                    "lat": fix.lat,
+                    "lon": fix.lon,
+                    "timestamp": fix.timestamp,
+                    "bearing": fix.bearing,
+                    "speed": fix.speed,
+                },
+            )
+            for raw in redis.data.values():
+                for u in json.loads(raw)["stop_time_updates"]:
+                    rows = latest[r.trip, u["stop_sequence"] - 1]
+                    now = [row for row in rows if row[0] <= fix.timestamp][-1]
+                    assert now[1:] == (u["arrival_time"], u["departure_time"])
+                    compared += 1
+        assert compared > 100
