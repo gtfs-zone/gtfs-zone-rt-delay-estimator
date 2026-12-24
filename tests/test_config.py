@@ -12,7 +12,7 @@ def _write(tmp_path, text):
 
 def test_no_path_is_gps_at_defaults():
     predictors = config.load(None)
-    assert predictors.default.method == "gps"
+    assert predictors.default.meta.id == "gps"
     assert predictors.default.params == GpsParams()
     assert predictors.feeds == {} and predictors.trackers == {}
 

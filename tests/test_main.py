@@ -2,14 +2,10 @@ import asyncio
 import json
 
 from gtfs_zone_rt_delay_estimator import config
-from gtfs_zone_rt_delay_estimator.main import (
-    HISTORY_WINDOW,
-    SOURCE,
-    Estimator,
-    TrackerInfo,
-)
-from gtfs_zone_rt_delay_estimator.predictors import params_hash
-from gtfs_zone_rt_delay_estimator.predictors.gps import GpsParams
+from gtfs_zone_rt_delay_estimator.engine import FIX_WINDOW, RUN_IDLE
+from gtfs_zone_rt_delay_estimator.main import SOURCE, Estimator, TrackerInfo
+from gtfs_zone_rt_delay_estimator.predictors.gps import Gps, GpsParams
+from gtfs_zone_rt_delay_estimator.variants import Variant, params_hash
 from tests.test_trip_math import THREE_STOPS, _epoch
 
 TRACKER = TrackerInfo(
@@ -137,25 +133,26 @@ def test_lookups_are_cached():
     assert calls["stops"] == [(7, "T1")]
 
 
-def test_history_holds_earlier_fixes_inside_the_window():
+def test_a_method_sees_earlier_fixes_inside_the_window():
     seen = []
 
-    class Spy:
-        name = "spy"
+    class Spy(Gps):
+        def predict(self, ctx, _params):
+            seen.append(ctx)
 
-        def predict(self, inp, _params):
-            seen.append(inp.history)
-
-    est, _ = _estimator()
-    est.predictors = config.Predictors(
-        default=config.Resolved(Spy(), GpsParams(), "x"), feeds={}, trackers={}
+    est, _ = _estimator(
+        config.Predictors(Variant("spy", Spy(), GpsParams()), feeds={}, trackers={})
     )
     redis = FakeRedis()
     t0 = _epoch(2026, 7, 24, 8, 0)
-    for dt in (0, 60, HISTORY_WINDOW + 30):
+    for dt in (0, 60, FIX_WINDOW + 30):
         _run(est, redis, _record(timestamp=t0 + dt))
-    assert [len(h) for h in seen] == [0, 1, 1]
-    assert seen[2][0].timestamp == t0 + 60
+    assert [len(c.earlier) for c in seen] == [0, 1, 1]
+    assert seen[2].earlier[0].timestamp == t0 + 60
+    # Undeclared needs stay out, and so does the secret.
+    assert seen[0].recent is None and seen[0].history is None
+    assert "abc123" not in repr(seen)
 
-    est.prune_history(t0 + 3 * HISTORY_WINDOW)
-    assert est._history == {}
+    est.prune(t0 + 3 * RUN_IDLE)
+    [fleet] = est._fleets.values()
+    assert fleet._runs == {}

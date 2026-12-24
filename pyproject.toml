@@ -54,8 +54,27 @@ select = ["E", "F", "I", "UP", "B", "SIM", "ANN", "TC", "RUF"]
 [tool.vulture]
 paths = ["src"]
 # Used only through a framework: routes, validators, tasks, ORM fields
-ignore_decorators = ["@app.*", "@router.*", "@field_validator", "@model_validator"]
-ignore_names = ["cls", "model_config"]
+ignore_decorators = ["@method", "@app.*", "@router.*", "@field_validator", "@model_validator"]
+ignore_names = [
+    "cls",
+    "model_config",
+    # Offered to methods, whether or not one uses them now
+    "dwells",
+    "rollout",
+    "seconds",
+    # Fields of methods.json and of what fills it
+    "authors",
+    "de",
+    "description",
+    "en",
+    "fr",
+    "generator",
+    "license",
+    "project",
+    "schema_version",
+    "url",
+    "version",
+]
 
 [tool.deptry]
 per_rule_ignores.DEP002 = [

@@ -10,8 +10,16 @@ from gtfs_zone_rt_delay_estimator.trip_math import (
     compute_progress,
     find_segment_and_ratio,
     parse_gtfs_time,
-    service_day_base,
+    scheduled_span,
 )
+from gtfs_zone_rt_delay_estimator.trip_math import (
+    service_day_base as _service_day_base,
+)
+
+
+def service_day_base(fix, tz, stops):
+    return _service_day_base(fix, tz, scheduled_span(stops))
+
 
 # ---------------------------------------------------------------------------
 # parse_gtfs_time

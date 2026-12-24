@@ -1,5 +1,7 @@
 import math
-from datetime import datetime, time, timedelta, tzinfo
+from datetime import date, datetime, time, timedelta, tzinfo
+from functools import lru_cache
+from operator import itemgetter
 from typing import NamedTuple
 
 # How far outside a trip's scheduled span a fix may fall and still be counted as
@@ -24,19 +26,40 @@ EARTH_RADIUS = 6_371_000  # metres
 # trips retrace their line, and rounding must not pick the pass.
 SAME_PLACE = 1e-16
 
+_SEQUENCE = itemgetter("stop_sequence")
 
+
+@lru_cache(maxsize=100_000)
 def parse_gtfs_time(time_str: str) -> int:
     """Parse GTFS time string (HH:MM:SS, may be >24:00) to seconds since midnight."""
     h, m, s = time_str.strip().split(":")
     return int(h) * 3600 + int(m) * 60 + int(s)
 
 
-def _scheduled(stop: dict) -> str | None:
-    """The stop's schedule anchor, preferring arrival."""
-    return stop.get("arrival_time") or stop.get("departure_time")
+def scheduled_arrival(stop: dict) -> int | None:
+    """Seconds after the service day's midnight, from the departure if need be."""
+    t = stop.get("arrival_time") or stop.get("departure_time")
+    return parse_gtfs_time(t) if t else None
 
 
-def service_day_base(fix_epoch: int, tz: tzinfo, trip_stops: list[dict]) -> int:
+def scheduled_departure(stop: dict) -> int | None:
+    """Seconds after the service day's midnight, from the arrival if need be."""
+    t = stop.get("departure_time") or stop.get("arrival_time")
+    return parse_gtfs_time(t) if t else None
+
+
+@lru_cache(maxsize=1000)
+def local_midnight(day: date, tz: tzinfo) -> int:
+    return int(datetime.combine(day, time.min, tz).timestamp())
+
+
+def scheduled_span(trip_stops: list[dict]) -> tuple[int, int] | None:
+    """First and last scheduled time of the trip, or None if it is untimed."""
+    times = [t for t in map(scheduled_arrival, trip_stops) if t is not None]
+    return (min(times), max(times)) if times else None
+
+
+def service_day_base(fix_epoch: int, tz: tzinfo, span: tuple[int, int] | None) -> int:
     """Epoch of local midnight for the service day this fix belongs to.
 
     GTFS times run past 24:00:00 for trips that cross midnight, so the fix's own
@@ -47,20 +70,18 @@ def service_day_base(fix_epoch: int, tz: tzinfo, trip_stops: list[dict]) -> int:
     Try today's midnight, then yesterday's, and take the first whose offset lands
     inside the trip's scheduled span (plus slack). Falls back to today's midnight
     when neither fits (better a base than no prediction at all).
+
+    span: the trip's `scheduled_span`.
     """
-    local = datetime.fromtimestamp(fix_epoch, tz=tz)
-    scheduled = [parse_gtfs_time(t) for t in (_scheduled(s) for s in trip_stops) if t]
-
-    def midnight(days_back: int) -> int:
-        date = local.date() - timedelta(days=days_back)
-        return int(datetime.combine(date, time.min, tz).timestamp())
-
-    candidates = [midnight(0), midnight(1)]
-    if scheduled:
-        span_start = min(scheduled) - SERVICE_DAY_SLACK
-        span_end = max(scheduled) + SERVICE_DAY_SLACK
+    today = datetime.fromtimestamp(fix_epoch, tz=tz).date()
+    candidates = [
+        local_midnight(today, tz),
+        local_midnight(today - timedelta(days=1), tz),
+    ]
+    if span is not None:
         for base in candidates:
-            if span_start <= fix_epoch - base <= span_end:
+            offset = fix_epoch - base
+            if span[0] - SERVICE_DAY_SLACK <= offset <= span[1] + SERVICE_DAY_SLACK:
                 return base
     return candidates[0]
 
@@ -216,13 +237,13 @@ def compute_progress(
 
     Returns None if there is insufficient data to compute a result.
     """
-    stops = sorted(trip_stops, key=lambda s: s["stop_sequence"])
+    stops = sorted(trip_stops, key=_SEQUENCE)
     if len(stops) < 2:
         return None
 
     stop_lats = [s.get("stop_lat") for s in stops]
     stop_lons = [s.get("stop_lon") for s in stops]
-    if any(x is None for x in stop_lats + stop_lons):
+    if None in stop_lats or None in stop_lons:
         return None
 
     seg_idx, t = find_segment_and_ratio(lat, lon, stop_lats, stop_lons)
@@ -274,6 +295,7 @@ def build_stop_time_updates(
     delay: int,
     *,
     floor_early: bool = True,
+    not_before: int | None = None,
 ) -> list[dict]:
     """Predictions for every stop from `next_index` onward.
 
@@ -292,25 +314,31 @@ def build_stop_time_updates(
     use the delay floored at 0. With `floor_early=False` the earliness carries
     through the whole trip like lateness does.
 
+    not_before: epoch no prediction may precede, for a delay that was measured
+    earlier than the vehicle's last known position.
+
     Field names match rt-api's ingest/serving contract (`_fill_stop_time_update`).
     """
     held = max(0, delay) if floor_early else delay
     updates: list[dict] = []
     for i, stop in enumerate(stops[next_index:]):
-        arrival = stop.get("arrival_time") or stop.get("departure_time")
-        departure = stop.get("departure_time") or stop.get("arrival_time")
+        arrival = scheduled_arrival(stop)
+        departure = scheduled_departure(stop)
+        if arrival is None or departure is None:
+            continue
         arrival_delay = delay if i == 0 else held
+        departure_delay = held
+        if not_before is not None:
+            earliest = not_before - base_epoch
+            arrival_delay = max(arrival_delay, earliest - arrival)
+            departure_delay = max(departure_delay, earliest - departure)
 
         update: dict = {"stop_sequence": stop["stop_sequence"]}
         if stop.get("stop_id") is not None:
             update["stop_id"] = stop["stop_id"]
-        if arrival:
-            arrival_epoch = base_epoch + parse_gtfs_time(arrival)
-            update["arrival_time"] = arrival_epoch + arrival_delay
-            update["arrival_delay"] = arrival_delay
-        if departure:
-            update["departure_time"] = base_epoch + parse_gtfs_time(departure) + held
-            update["departure_delay"] = held
-        if arrival or departure:
-            updates.append(update)
+        update["arrival_time"] = base_epoch + arrival + arrival_delay
+        update["arrival_delay"] = arrival_delay
+        update["departure_time"] = base_epoch + departure + departure_delay
+        update["departure_delay"] = departure_delay
+        updates.append(update)
     return updates

@@ -1,0 +1,161 @@
+"""Turns fixes into method inputs. The live worker and the replay both run on it.
+
+Nothing here touches the database, Redis or a file, and time only moves with the
+fixes, so the same fixes give the same predictions in both.
+"""
+
+from collections import deque
+from collections.abc import Hashable, Iterable
+from dataclasses import dataclass, field
+from datetime import tzinfo
+
+from gtfs_zone_rt_delay_estimator.predictors.base import (
+    Context,
+    Fix,
+    Need,
+    Prediction,
+)
+from gtfs_zone_rt_delay_estimator.segments import History, Recent
+from gtfs_zone_rt_delay_estimator.stop_events import StopEventDetector
+from gtfs_zone_rt_delay_estimator.trip_math import (
+    scheduled_span,
+    service_day_base,
+)
+from gtfs_zone_rt_delay_estimator.variants import Variant
+
+# Seconds a trip update stays valid without a new one. Matches rt-api's ingest
+# TRIP_UPDATE_TTL so stale predictions expire together.
+TRIP_UPDATE_TTL = 300
+# Seconds of a trip's own fixes that a method sees.
+FIX_WINDOW = 600
+# Seconds without a fix after which a live trip run is forgotten.
+RUN_IDLE = 6 * 3600
+# Seconds after its midnight that a service day's events are kept.
+DAY_KEPT = 48 * 3600
+
+
+@dataclass
+class _Run:
+    id: int
+    stops: list[dict]
+    span: tuple[int, int] | None
+    detector: StopEventDetector | None
+    fixes: deque[Fix] = field(default_factory=deque)
+    latest: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class Observation:
+    """One fix in place, ready for any number of variants to predict from."""
+
+    _context: Context
+
+    def predict(self, variant: Variant) -> Prediction | None:
+        return _predict(variant, self._context)
+
+
+def _predict(variant: Variant, full: Context) -> Prediction | None:
+    """Call the method with only what it declares."""
+    needs = variant.meta.needs
+    fixes = Need.FIXES in needs
+    ctx = Context(
+        now=full.now,
+        run=full.run,
+        trip_id=full.trip_id,
+        base_epoch=full.base_epoch,
+        stops=full.stops,
+        fix=full.fix if fixes else None,
+        earlier=full.earlier if fixes else (),
+        recent=full.recent if Need.RECENT in needs else None,
+        history=full.history if Need.HISTORY in needs else None,
+    )
+    return variant.method.predict(ctx, variant.params)
+
+
+def runs_on_fixes(variant: Variant) -> bool:
+    """Whether a variant runs on every fix, or once before each trip."""
+    return Need.FIXES in variant.meta.needs
+
+
+class Fleet:
+    """The vehicles of one feed, on one version of its schedule."""
+
+    def __init__(
+        self,
+        tz: tzinfo,
+        needs: Iterable[Need],
+        history: History | None = None,
+    ) -> None:
+        """needs: the union over the variants that will run.
+
+        history: earlier service days only. The caller answers for that.
+        """
+        self._tz = tz
+        self._detect = Need.RECENT in set(needs)
+        self._history = history or History()
+        self._runs: dict[Hashable, _Run] = {}
+        self._recent: dict[int, Recent] = {}
+        self._run_ids = 0
+
+    def _new_run(self, stops: list[dict]) -> _Run:
+        self._run_ids += 1
+        detector = None
+        located = all(
+            s["stop_lat"] is not None and s["stop_lon"] is not None for s in stops
+        )
+        if self._detect and len(stops) > 1 and located:
+            detector = StopEventDetector(self._run_ids, stops)
+        return _Run(self._run_ids, stops, scheduled_span(stops), detector)
+
+    def observe(
+        self,
+        key: Hashable,
+        trip_id: str,
+        stops: list[dict],
+        fix: Fix,
+    ) -> Observation:
+        """Take in a fix. Feed it the whole feed's fixes in time order.
+
+        key: tells trip runs apart. It is never shown to a method, so it may
+        hold a secret.
+        stops: as in `Context.stops`. A changed list starts the run over.
+        """
+        run = self._runs.get(key)
+        if run is None or (run.stops is not stops and run.stops != stops):
+            run = self._runs[key] = self._new_run(stops)
+        while run.fixes and run.fixes[0].timestamp < fix.timestamp - FIX_WINDOW:
+            run.fixes.popleft()
+        earlier = tuple(f for f in run.fixes if f.timestamp < fix.timestamp)
+        if fix.timestamp > run.latest:
+            run.fixes.append(fix)
+            run.latest = fix.timestamp
+
+        base = service_day_base(fix.timestamp, self._tz, run.span)
+        recent = None
+        if self._detect:
+            recent = self._recent.get(base)
+            if recent is None:
+                recent = self._recent[base] = Recent()
+            if run.detector is not None:
+                for event in run.detector.observe(
+                    fix.timestamp, fix.lat, fix.lon, base
+                ):
+                    recent.add(event)
+        return Observation(
+            Context(
+                now=fix.timestamp,
+                run=run.id,
+                trip_id=trip_id,
+                base_epoch=base,
+                stops=run.stops,
+                fix=fix,
+                earlier=earlier,
+                recent=recent,
+                history=self._history,
+            )
+        )
+
+    def prune(self, now: int) -> None:
+        """Forget trip runs and service days that are over."""
+        self._runs = {k: r for k, r in self._runs.items() if r.latest >= now - RUN_IDLE}
+        self._recent = {b: r for b, r in self._recent.items() if b >= now - DAY_KEPT}
