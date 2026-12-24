@@ -33,7 +33,7 @@ FIX_WINDOW = 600
 SCHEDULE_LEAD = 3 * 3600
 # Seconds without a fix after which a live trip run is forgotten.
 RUN_IDLE = 6 * 3600
-# Seconds after its midnight that a service day's events are kept.
+# Seconds after its start that a service day's events are kept.
 DAY_KEPT = 48 * 3600
 
 

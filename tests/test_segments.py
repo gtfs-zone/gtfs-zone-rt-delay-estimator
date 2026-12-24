@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -114,3 +114,19 @@ def _with(meta, needs):
     return type(meta)(
         meta.id, meta.version, meta.name, meta.summary, needs, meta.credits
     )
+
+
+@pytest.mark.parametrize("day", [date(2026, 3, 8), date(2026, 11, 1)])
+def test_history_counts_from_noon_on_a_day_the_clocks_change(day):
+    tz = ZoneInfo("America/New_York")
+    eight = datetime(day.year, day.month, day.day, 8, tzinfo=tz)
+    row = {
+        "trip_id_performed": "T",
+        "trip_stop_sequence": "1",
+        "stop_id": "S1",
+        "actual_arrival_time": eight.isoformat(),
+        "actual_departure_time": eight.isoformat(),
+    }
+    history = load_history([(day, [row])], day + timedelta(days=2), tz)
+    [dwell] = history.dwells("S1")
+    assert dwell.arrived - dwell.base_epoch == 8 * 3600

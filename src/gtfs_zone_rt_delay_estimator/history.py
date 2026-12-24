@@ -11,7 +11,7 @@ from itertools import pairwise
 
 from gtfs_zone_rt_delay_estimator.segments import Dwell, History, Observed, SegmentRun
 from gtfs_zone_rt_delay_estimator.timestamps import epoch
-from gtfs_zone_rt_delay_estimator.trip_math import local_midnight
+from gtfs_zone_rt_delay_estimator.trip_math import service_day_start
 
 MIN_BUILD_LAG_DAYS = 1
 
@@ -47,7 +47,7 @@ def _observed(
             raise ValueError(
                 f"history for {service_date} was not published yet (newest: {newest})"
             )
-        base = local_midnight(service_date, tz)
+        base = service_day_start(service_date, tz)
         trips: dict[str, list[Row]] = {}
         for row in rows:
             if row.get("actual_arrival_time") or row.get("actual_departure_time"):

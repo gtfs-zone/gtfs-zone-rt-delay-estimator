@@ -37,20 +37,25 @@ def parse_gtfs_time(time_str: str) -> int:
 
 
 def scheduled_arrival(stop: dict) -> int | None:
-    """Seconds after the service day's midnight, from the departure if need be."""
+    """Seconds after the service day's start, from the departure if need be."""
     t = stop.get("arrival_time") or stop.get("departure_time")
     return parse_gtfs_time(t) if t else None
 
 
 def scheduled_departure(stop: dict) -> int | None:
-    """Seconds after the service day's midnight, from the arrival if need be."""
+    """Seconds after the service day's start, from the arrival if need be."""
     t = stop.get("departure_time") or stop.get("arrival_time")
     return parse_gtfs_time(t) if t else None
 
 
 @lru_cache(maxsize=1000)
-def local_midnight(day: date, tz: tzinfo) -> int:
-    return int(datetime.combine(day, time.min, tz).timestamp())
+def service_day_start(day: date, tz: tzinfo) -> int:
+    """Epoch that GTFS times of this service day count from: noon minus 12 h.
+
+    That is local midnight, except on a day the clocks change, when counting from
+    midnight would put every time after the change an hour off.
+    """
+    return int(datetime.combine(day, time(12), tz).timestamp()) - 12 * 3600
 
 
 def scheduled_span(trip_stops: list[dict]) -> tuple[int, int] | None:
@@ -60,23 +65,23 @@ def scheduled_span(trip_stops: list[dict]) -> tuple[int, int] | None:
 
 
 def service_day_base(fix_epoch: int, tz: tzinfo, span: tuple[int, int] | None) -> int:
-    """Epoch of local midnight for the service day this fix belongs to.
+    """Start (`service_day_start`) of the service day this fix belongs to.
 
     GTFS times run past 24:00:00 for trips that cross midnight, so the fix's own
     calendar date is the wrong base in the small hours: a 01:00 fix on a trip
     scheduled 23:00-25:30 belongs to *yesterday's* service day, and measuring it
-    against today's midnight puts the vehicle a full day early.
+    against today's start puts the vehicle a full day early.
 
-    Try today's midnight, then yesterday's, and take the first whose offset lands
-    inside the trip's scheduled span (plus slack). Falls back to today's midnight
+    Try today's start, then yesterday's, and take the first whose offset lands
+    inside the trip's scheduled span (plus slack). Falls back to today's start
     when neither fits (better a base than no prediction at all).
 
     span: the trip's `scheduled_span`.
     """
     today = datetime.fromtimestamp(fix_epoch, tz=tz).date()
     candidates = [
-        local_midnight(today, tz),
-        local_midnight(today - timedelta(days=1), tz),
+        service_day_start(today, tz),
+        service_day_start(today - timedelta(days=1), tz),
     ]
     if span is not None:
         for base in candidates:
@@ -130,7 +135,7 @@ def find_segment_and_ratio(
 
 
 def scheduled_position(stops: list[dict], offset: float) -> float:
-    """Where the schedule has the vehicle `offset` s after the day's midnight.
+    """Where the schedule has the vehicle `offset` s after the day's start.
 
     2.25 is a quarter of the way from the stop at index 2 to the next one.
     """
@@ -260,7 +265,7 @@ def compute_progress(
     stop_lon (float), arrival_time (str | None), departure_time (str | None).
     Does not need to be pre-sorted.
 
-    seconds_since_midnight: the fix's offset from the service day's local midnight
+    seconds_since_midnight: the fix's offset from the service day's start
     (see `service_day_base`), so it may legitimately exceed 86400.
 
     bearing (degrees) and speed (metres/second) are optional and only shorten the

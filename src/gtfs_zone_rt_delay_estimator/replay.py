@@ -25,7 +25,7 @@ from gtfs_zone_rt_delay_estimator.engine import (
 from gtfs_zone_rt_delay_estimator.predictors.base import Fix, Need, Prediction
 from gtfs_zone_rt_delay_estimator.segments import History
 from gtfs_zone_rt_delay_estimator.timestamps import epoch, iso
-from gtfs_zone_rt_delay_estimator.trip_math import local_midnight
+from gtfs_zone_rt_delay_estimator.trip_math import service_day_start
 from gtfs_zone_rt_delay_estimator.variants import Variant
 
 PREDICTION_COLUMNS = (
@@ -322,7 +322,7 @@ def replay(
     """
     needs = {need for v in variants for need in v.meta.needs}
     bases = {
-        t.service_date: local_midnight(date.fromisoformat(t.service_date), day.tz)
+        t.service_date: service_day_start(date.fromisoformat(t.service_date), day.tz)
         for t in day.trips
         if t.service_date
     }

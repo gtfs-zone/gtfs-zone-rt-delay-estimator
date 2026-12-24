@@ -39,7 +39,7 @@ class SegmentRun(NamedTuple):
     """One vehicle's trip over a segment, departure to arrival.
 
     scheduled: the timetable's seconds for it, None if either stop is untimed.
-    base_epoch: the service day's midnight, so `departed - base_epoch` is the
+    base_epoch: the service day's start, so `departed - base_epoch` is the
     time of day on the schedule's clock.
     """
 
@@ -141,7 +141,7 @@ class History:
         self._runs: defaultdict[Any, array[int]] = defaultdict(lambda: array("q"))
         self._dwells: defaultdict[Any, array[int]] = defaultdict(lambda: array("q"))
         self._memo: dict[Hashable, Any] = {}
-        # Newest service day seen, by its local midnight.
+        # Newest service day seen, by its start.
         self.latest_base: int | None = None
         for key, value in observed:
             if isinstance(value, SegmentRun):
