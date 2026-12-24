@@ -28,8 +28,9 @@ contract and the env vars are in [README.md](README.md).
 Rules for the live worker:
 
 - Position records already carry a resolved `trip_id`. Do not re-resolve it.
-- A trip's service day comes from `service_day_base()`, never the fix's own
-  calendar date: GTFS times run past `24:00:00`.
+- A trip's service day is the record's `start_date`, or comes from
+  `service_day_base()` without one, never the fix's own calendar date: GTFS times
+  run past `24:00:00`.
 - Every prediction carries an **absolute epoch** arrival/departure alongside the
   delay. Traccar vehicles have no `stop_id`, so consumers place them from the
   soonest future prediction time; a delay alone leaves them unplaceable.

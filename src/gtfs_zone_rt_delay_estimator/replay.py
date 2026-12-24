@@ -424,11 +424,12 @@ def replay(
     method that needs history sees an empty one.
     """
     needs = {need for v in variants for need in v.meta.needs}
-    bases = {
-        t.service_date: service_day_start(date.fromisoformat(t.service_date), day.tz)
+    dates = {
+        t.service_date: date.fromisoformat(t.service_date)
         for t in day.trips
         if t.service_date
     }
+    bases = {name: service_day_start(d, day.tz) for name, d in dates.items()}
     if (
         Need.HISTORY in needs
         and history is not None
@@ -454,7 +455,9 @@ def replay(
         if ts <= latest[r.trip] or not trip.stops:
             continue
         latest[r.trip] = ts
-        seen = fleet.observe(r.trip, trip.trip_id, trip.stops, r.fix)
+        seen = fleet.observe(
+            r.trip, trip.trip_id, trip.stops, r.fix, dates.get(trip.service_date)
+        )
         for variant, output in on_fixes:
             out = output[r.trip]
             out.expire(ts)

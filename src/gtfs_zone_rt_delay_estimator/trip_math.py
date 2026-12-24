@@ -72,23 +72,24 @@ def service_day_base(fix_epoch: int, tz: tzinfo, span: tuple[int, int] | None) -
     scheduled 23:00-25:30 belongs to *yesterday's* service day, and measuring it
     against today's start puts the vehicle a full day early.
 
-    Try today's start, then yesterday's, and take the first whose offset lands
-    inside the trip's scheduled span (plus slack). Falls back to today's start
-    when neither fits (better a base than no prediction at all).
+    Try today's start, then yesterday's and as many days before as the trip's last
+    time runs past, and take the first whose offset lands inside the trip's
+    scheduled span (plus slack). Falls back to today's start when none fits (better
+    a base than no prediction at all).
+
+    A trip that takes over 24 hours can fit several days, of which this picks the
+    latest. Only knowing the service date settles that.
 
     span: the trip's `scheduled_span`.
     """
     today = datetime.fromtimestamp(fix_epoch, tz=tz).date()
-    candidates = [
-        service_day_start(today, tz),
-        service_day_start(today - timedelta(days=1), tz),
-    ]
     if span is not None:
-        for base in candidates:
-            offset = fix_epoch - base
-            if span[0] - SERVICE_DAY_SLACK <= offset <= span[1] + SERVICE_DAY_SLACK:
+        latest = span[1] + SERVICE_DAY_SLACK
+        for back in range(max(1, latest // 86400) + 1):
+            base = service_day_start(today - timedelta(days=back), tz)
+            if span[0] - SERVICE_DAY_SLACK <= fix_epoch - base <= latest:
                 return base
-    return candidates[0]
+    return service_day_start(today, tz)
 
 
 def find_segment_and_ratio(

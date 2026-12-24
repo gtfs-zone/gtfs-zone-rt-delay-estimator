@@ -170,6 +170,18 @@ def test_a_method_sees_earlier_fixes_inside_the_window():
     assert len(fleet._runs) == 1
 
 
+@pytest.mark.parametrize(
+    ("start_date", "days_late"),
+    [("20260724", 0), ("20260723", 1), (None, 0), ("soon", 0), (20260724, 0)],
+)
+def test_the_records_start_date_is_the_service_day(start_date, days_late):
+    est, _ = _estimator()
+    redis = FakeRedis()
+    _run(est, redis, _record(start_date=start_date))
+    [update] = [json.loads(v) for v in redis.data.values()]
+    assert update["delay"] // 86400 == days_late
+
+
 def test_a_tracker_with_a_fast_clock_does_not_erase_the_others():
     est, _ = _estimator()
     redis = FakeRedis()

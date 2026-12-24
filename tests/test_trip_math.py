@@ -451,6 +451,16 @@ def test_service_day_base_after_midnight_gives_a_sane_delay():
     assert progress.delay == 0
 
 
+def test_service_day_base_looks_back_as_far_as_the_trip_runs():
+    # Runs on the third day, 60:00 to 62:00.
+    stops = _stops("60:00:00", "62:00:00")
+    fix = _epoch(2026, 7, 24, 13)
+    assert service_day_base(fix, TZ, stops) == _midnight(2026, 7, 22)
+    # Fits no day: 02:00 is 50 h after the start of two days before.
+    fix = _epoch(2026, 7, 24, 2)
+    assert service_day_base(fix, TZ, stops) == _midnight(2026, 7, 24)
+
+
 def test_service_day_base_falls_back_to_own_date_when_nothing_fits():
     stops = _stops("08:00:00", "08:10:00")
     # Middle of the night, nowhere near the trip's span on either candidate day
