@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import sys
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from zoneinfo import ZoneInfo
@@ -261,6 +262,40 @@ class Estimator:
         await redis.setex(key, TRIP_UPDATE_TTL, json.dumps(payload))
 
 
+def _parse(raw: bytes | str) -> tuple[dict, int] | None:
+    """A position record and its timestamp, or None if it is not one."""
+    try:
+        record = json.loads(raw)
+        return record, int(record["timestamp"])
+    except (ValueError, TypeError, KeyError, OverflowError):
+        return None
+
+
+async def sweep(
+    estimator: Estimator, redis: aioredis.Redis, seen: dict[str, int]
+) -> None:
+    """Process every position whose timestamp changed since it was last `seen`."""
+    present: set[str] = set()
+    async for key in redis.scan_iter("vehicle:*"):
+        key_str = key.decode() if isinstance(key, bytes) else key
+        present.add(key_str)
+        raw = await redis.get(key)
+        parsed = None if raw is None else _parse(raw)
+        if parsed is None:
+            continue
+        record, ts = parsed
+        if seen.get(key_str) == ts:
+            continue
+        seen[key_str] = ts
+        try:
+            await estimator.process_position(redis, record)
+        except Exception:
+            log.exception("Failed to process %s", key_str)
+    for gone in seen.keys() - present:
+        del seen[gone]
+    estimator.prune(int(time.time()))
+
+
 async def run(estimator: Estimator, redis_url: str, poll_interval: float) -> None:
     redis = aioredis.from_url(redis_url)
     # Only recompute a key when its fix timestamp advances. This avoids
@@ -269,33 +304,7 @@ async def run(estimator: Estimator, redis_url: str, poll_interval: float) -> Non
     log.info("rt-delay-estimator watching vehicle:* every %.1fs", poll_interval)
     try:
         while True:
-            present: set[str] = set()
-            newest = 0
-            async for key in redis.scan_iter("vehicle:*"):
-                key_str = key.decode() if isinstance(key, bytes) else key
-                present.add(key_str)
-                raw = await redis.get(key)
-                if raw is None:
-                    continue
-                try:
-                    record = json.loads(raw)
-                except (ValueError, TypeError):
-                    continue
-                ts = record.get("timestamp")
-                if ts is None:
-                    continue
-                newest = max(newest, int(ts))
-                if seen.get(key_str) == int(ts):
-                    continue
-                seen[key_str] = int(ts)
-                try:
-                    await estimator.process_position(redis, record)
-                except Exception:
-                    log.exception("Failed to process %s", key_str)
-            for gone in seen.keys() - present:
-                del seen[gone]
-            if newest:
-                estimator.prune(newest)
+            await sweep(estimator, redis, seen)
             await asyncio.sleep(poll_interval)
     finally:
         await redis.aclose()

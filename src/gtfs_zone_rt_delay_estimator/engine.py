@@ -99,6 +99,7 @@ class Fleet:
         self._runs: dict[Hashable, _Run] = {}
         self._recent: dict[int, Recent] = {}
         self._run_ids = 0
+        self._newest = 0
 
     def _new_run(self, stops: list[dict]) -> _Run:
         self._run_ids += 1
@@ -126,6 +127,7 @@ class Fleet:
         run = self._runs.get(key)
         if run is None or (run.stops is not stops and run.stops != stops):
             run = self._runs[key] = self._new_run(stops)
+        self._newest = max(self._newest, fix.timestamp)
         while run.fixes and run.fixes[0].timestamp < fix.timestamp - FIX_WINDOW:
             run.fixes.popleft()
         earlier = tuple(f for f in run.fixes if f.timestamp < fix.timestamp)
@@ -181,6 +183,11 @@ class Fleet:
         return now, _predict(variant, ctx)
 
     def prune(self, now: int) -> None:
-        """Forget trip runs and service days that are over."""
+        """Forget trip runs and service days that are over.
+
+        now: the wall clock. Age is measured from this fleet's newest fix, or from
+        `now` if a tracker with a wrong clock is ahead of it.
+        """
+        now = min(now, self._newest)
         self._runs = {k: r for k, r in self._runs.items() if r.latest >= now - RUN_IDLE}
         self._recent = {b: r for b, r in self._recent.items() if b >= now - DAY_KEPT}

@@ -1,9 +1,16 @@
 import asyncio
 import json
 
+import pytest
+
 from gtfs_zone_rt_delay_estimator import config
 from gtfs_zone_rt_delay_estimator.engine import FIX_WINDOW, RUN_IDLE
-from gtfs_zone_rt_delay_estimator.main import SOURCE, Estimator, TrackerInfo
+from gtfs_zone_rt_delay_estimator.main import (
+    SOURCE,
+    Estimator,
+    TrackerInfo,
+    sweep,
+)
 from gtfs_zone_rt_delay_estimator.predictors.gps import Gps, GpsParams
 from gtfs_zone_rt_delay_estimator.replay import replay
 from gtfs_zone_rt_delay_estimator.variants import Variant, params_hash
@@ -155,9 +162,55 @@ def test_a_method_sees_earlier_fixes_inside_the_window():
     assert seen[0].recent is None and seen[0].history is None
     assert "abc123" not in repr(seen)
 
-    est.prune(t0 + 3 * RUN_IDLE)
+    # Later by the fleet's own fixes, another trip is all that is left.
+    later = t0 + 3 * RUN_IDLE
+    _run(est, redis, _record(trip_id="T2", timestamp=later))
+    est.prune(later)
     [fleet] = est._fleets.values()
-    assert fleet._runs == {}
+    assert len(fleet._runs) == 1
+
+
+def test_a_tracker_with_a_fast_clock_does_not_erase_the_others():
+    est, _ = _estimator()
+    redis = FakeRedis()
+    now = _epoch(2026, 7, 24, 8, 17)
+    _run(est, redis, _record(timestamp=now))
+    _run(est, redis, _record(tracker_id="fast", timestamp=now + 90 * 86400))
+    est.prune(now)
+    [fleet] = est._fleets.values()
+    assert len(fleet._runs) == 2
+
+
+class ScanRedis(FakeRedis):
+    async def scan_iter(self, _pattern):
+        for key in [k for k in self.data if k.startswith("vehicle:")]:
+            yield key
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "{oops",
+        "[1, 2]",
+        "7",
+        "null",
+        "{}",
+        json.dumps(_record(timestamp="soon")),
+        json.dumps(_record(timestamp=float("inf"))),
+        json.dumps(_record(timestamp=None)),
+        json.dumps(_record(lat="north")),
+        json.dumps(_record(lat=None)),
+    ],
+)
+def test_a_bad_position_does_not_stop_the_sweep(raw):
+    est, _ = _estimator()
+    redis = ScanRedis()
+    redis.data["vehicle:bad"] = raw
+    redis.data["vehicle:good"] = json.dumps(_record())
+    asyncio.run(sweep(est, redis, {}))
+    assert [k for k in redis.data if k.startswith("trip_update:")] == [
+        "trip_update:abc123:T1:20260724"
+    ]
 
 
 def test_live_predictions_equal_the_replay():
