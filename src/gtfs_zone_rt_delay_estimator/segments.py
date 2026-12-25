@@ -127,6 +127,7 @@ class Recent:
 Observed = tuple[Segment, SegmentRun] | tuple[str, Dwell]
 
 _NO_SCHEDULE = -(2**31)
+_EMPTY = array("q")
 
 
 class History:
@@ -140,6 +141,7 @@ class History:
         # Flat integers: weeks of a feed's runs as tuples would take gigabytes.
         self._runs: defaultdict[Any, array[int]] = defaultdict(lambda: array("q"))
         self._dwells: defaultdict[Any, array[int]] = defaultdict(lambda: array("q"))
+        self._parts: tuple[History, ...] = (self,)
         self._memo: dict[Hashable, Any] = {}
         # Newest service day seen, by its start.
         self.latest_base: int | None = None
@@ -154,18 +156,32 @@ class History:
             if self.latest_base is None or value.base_epoch > self.latest_base:
                 self.latest_base = value.base_epoch
 
+    @classmethod
+    def joined(cls, days: "Iterable[History]") -> "History":
+        """One history of several, oldest first. It shares their data."""
+        out = cls()
+        out._parts = tuple(part for day in days for part in day._parts)
+        out.latest_base = max(
+            (p.latest_base for p in out._parts if p.latest_base is not None),
+            default=None,
+        )
+        return out
+
     def runs(self, segment: Segment) -> Sequence[SegmentRun]:
         """Runs of `segment` in the order they were supplied, oldest day first."""
-        flat = self._runs.get(segment, array("q"))
         return [
             SegmentRun(dep, arr, None if sched == _NO_SCHEDULE else sched, base)
-            for dep, arr, sched, base in _chunks(flat, 4)
+            for part in self._parts
+            for dep, arr, sched, base in _chunks(part._runs.get(segment, _EMPTY), 4)
         ]
 
     def dwells(self, stop_id: str) -> Sequence[Dwell]:
         """Stays at a stop in the order they were supplied, oldest day first."""
-        flat = self._dwells.get(stop_id, array("q"))
-        return [Dwell(arr, dep, base) for arr, dep, base in _chunks(flat, 3)]
+        return [
+            Dwell(arr, dep, base)
+            for part in self._parts
+            for arr, dep, base in _chunks(part._dwells.get(stop_id, _EMPTY), 3)
+        ]
 
     def memo[T](
         self,

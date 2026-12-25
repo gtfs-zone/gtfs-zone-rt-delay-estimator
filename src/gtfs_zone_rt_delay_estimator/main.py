@@ -22,8 +22,10 @@ from sqlalchemy import Engine, create_engine
 from sqlmodel import Session, select
 
 from gtfs_zone_rt_delay_estimator import config
+from gtfs_zone_rt_delay_estimator.archive import ARCHIVE
 from gtfs_zone_rt_delay_estimator.cache import TTLCache
 from gtfs_zone_rt_delay_estimator.engine import TRIP_UPDATE_TTL, Fleet
+from gtfs_zone_rt_delay_estimator.live_history import CHECK_INTERVAL, LiveHistory
 from gtfs_zone_rt_delay_estimator.predictors.base import Fix, Need
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -143,16 +145,19 @@ class Estimator:
         predictors: config.Predictors,
         tracker_loader: Callable[[str], TrackerInfo | None],
         stop_times_loader: Callable[[int, str], list[dict]],
+        history: LiveHistory | None = None,
     ) -> None:
         self.predictors = predictors
+        self.history = history or LiveHistory(predictors.history)
         self._tracker_loader = tracker_loader
         self._stop_times_loader = stop_times_loader
         self._trackers: TTLCache[str, TrackerInfo | None] = TTLCache(TRACKER_TTL)
         self._stop_times: TTLCache[tuple[int, str], list[dict]] = TTLCache(
             STOP_TIMES_TTL
         )
-        # Per static feed, since stop and trip ids mean nothing across them.
-        self._fleets: dict[int, Fleet] = {}
+        # Per feed and static feed: ids mean nothing across schedules, and each feed
+        # has its own history.
+        self._fleets: dict[tuple[str, int], Fleet] = {}
 
     async def _tracker(self, tracker_id: str) -> TrackerInfo | None:
         return await asyncio.to_thread(
@@ -168,11 +173,15 @@ class Estimator:
             lambda: self._stop_times_loader(static_feed_id, trip_id),
         )
 
-    def _fleet(self, static_feed_id: int, timezone: str) -> Fleet:
-        fleet = self._fleets.get(static_feed_id)
+    def _fleet(self, feed_name: str, static_feed_id: int, timezone: str) -> Fleet:
+        key = (feed_name, static_feed_id)
+        fleet = self._fleets.get(key)
         if fleet is None:
-            fleet = Fleet(ZoneInfo(timezone), self.predictors.needs)
-            self._fleets[static_feed_id] = fleet
+            needs = self.predictors.feed_needs(feed_name)
+            history = None
+            if Need.HISTORY in needs:
+                history = self.history.feed(feed_name, timezone)
+            fleet = self._fleets[key] = Fleet(ZoneInfo(timezone), needs, history)
         return fleet
 
     def prune(self, now: int) -> None:
@@ -217,7 +226,9 @@ class Estimator:
         fix = Fix(int(timestamp), lat, lon, record.get("bearing"), record.get("speed"))
         choice = self.predictors.for_tracker(tracker.feed_name, tracker.nickname)
         prediction = (
-            self._fleet(tracker.gtfs_static_feed_id, tracker.timezone)
+            self._fleet(
+                tracker.feed_name, tracker.gtfs_static_feed_id, tracker.timezone
+            )
             .observe(key, trip_id, stop_times, fix, _service_date(record))
             .predict(choice)
         )
@@ -311,11 +322,15 @@ async def run(estimator: Estimator, redis_url: str, poll_interval: float) -> Non
     # reprocessing the same position every sweep.
     seen: dict[str, int] = {}
     log.info("rt-delay-estimator watching vehicle:* every %.1fs", poll_interval)
+    # Days that arrive late or after a restart change what is predicted from the
+    # fixes at hand, so all of them are swept again.
+    history = asyncio.create_task(estimator.history.run(on_change=seen.clear))
     try:
         while True:
             await sweep(estimator, redis, seen)
             await asyncio.sleep(poll_interval)
     finally:
+        history.cancel()
         await redis.aclose()
 
 
@@ -337,12 +352,17 @@ def main() -> None:
         len(predictors.feeds),
         len(predictors.trackers),
     )
-    if Need.HISTORY in predictors.needs:
-        log.warning("A configured method uses history, which is not loaded here yet")
     estimator = Estimator(
         predictors,
         tracker_loader=lambda tracker_id: load_tracker(engine, tracker_id),
         stop_times_loader=lambda sfid, trip_id: load_stop_times(engine, sfid, trip_id),
+        history=LiveHistory(
+            predictors.history,
+            archive=os.environ.get("ARCHIVE_URL", ARCHIVE).rstrip("/"),
+            check_interval=float(
+                os.environ.get("HISTORY_CHECK_INTERVAL", CHECK_INTERVAL)
+            ),
+        ),
     )
     asyncio.run(run(estimator, redis_url, poll_interval))
 

@@ -5,7 +5,7 @@ fixes, so the same fixes give the same predictions in both.
 """
 
 from collections import deque
-from collections.abc import Hashable, Iterable
+from collections.abc import Callable, Hashable, Iterable
 from dataclasses import dataclass, field
 from datetime import date, tzinfo
 
@@ -89,15 +89,18 @@ class Fleet:
         self,
         tz: tzinfo,
         needs: Iterable[Need],
-        history: History | None = None,
+        history: History | Callable[[int], History] | None = None,
     ) -> None:
         """needs: the union over the variants that will run.
 
-        history: earlier service days only. The caller answers for that.
+        history: earlier service days only, which the caller answers for. For a
+        fleet that runs for days, a function from a service day's start to what
+        was known on that day.
         """
         self._tz = tz
         self._detect = Need.RECENT in set(needs)
-        self._history = history or History()
+        fixed = History() if history is None else history
+        self._history = fixed if callable(fixed) else lambda _: fixed
         self._runs: dict[Hashable, _Run] = {}
         self._recent: dict[int, Recent] = {}
         self._run_ids = 0
@@ -164,7 +167,7 @@ class Fleet:
                 fix=fix,
                 earlier=earlier,
                 recent=recent,
-                history=self._history,
+                history=self._history(base),
             )
         )
 
@@ -186,7 +189,7 @@ class Fleet:
             trip_id=trip_id,
             base_epoch=base_epoch,
             stops=stops,
-            history=self._history,
+            history=self._history(base_epoch),
         )
         return now, _predict(variant, ctx)
 

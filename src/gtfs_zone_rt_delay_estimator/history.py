@@ -6,7 +6,7 @@ same bound applies here, or a replay would know more than the worker did.
 """
 
 from collections.abc import Iterable, Iterator, Mapping
-from datetime import date, timedelta, tzinfo
+from datetime import date, datetime, timedelta, tzinfo
 from itertools import pairwise
 
 from gtfs_zone_rt_delay_estimator.segments import Dwell, History, Observed, SegmentRun
@@ -23,6 +23,24 @@ def newest_history_date(day: date, build_lag_days: int = MIN_BUILD_LAG_DAYS) -> 
     return day - timedelta(days=build_lag_days + 1)
 
 
+def history_dates(
+    day: date, count: int, build_lag_days: int = MIN_BUILD_LAG_DAYS
+) -> list[date]:
+    """The `count` service days to learn from on `day`, oldest first."""
+    newest = newest_history_date(day, build_lag_days)
+    return [newest - timedelta(days=i) for i in reversed(range(count))]
+
+
+def service_day_of(base_epoch: int, tz: tzinfo) -> date:
+    """The service day that starts (`service_day_start`) at `base_epoch`."""
+    return datetime.fromtimestamp(base_epoch + 12 * 3600, tz).date()
+
+
+def load_day(rows: Iterable[Row], service_date: date, tz: tzinfo) -> History:
+    """What one day's `stop_visits` say. `History.joined` puts days together."""
+    return History(_observed(rows, service_day_start(service_date, tz)))
+
+
 def load_history(
     visits: Iterable[tuple[date, Iterable[Row]]],
     day: date,
@@ -36,25 +54,25 @@ def load_history(
     tz: the agency's zone.
     Raises ValueError for a date after `newest_history_date`.
     """
-    return History(_observed(visits, newest_history_date(day, build_lag_days), tz))
-
-
-def _observed(
-    visits: Iterable[tuple[date, Iterable[Row]]], newest: date, tz: tzinfo
-) -> Iterator[Observed]:
+    newest = newest_history_date(day, build_lag_days)
+    days = []
     for service_date, rows in visits:
         if service_date > newest:
             raise ValueError(
                 f"history for {service_date} was not published yet (newest: {newest})"
             )
-        base = service_day_start(service_date, tz)
-        trips: dict[str, list[Row]] = {}
-        for row in rows:
-            if row.get("actual_arrival_time") or row.get("actual_departure_time"):
-                trips.setdefault(row["trip_id_performed"], []).append(row)
-        for trip in trips.values():
-            trip.sort(key=_sequence)
-            yield from _trip_observed(trip, base)
+        days.append(load_day(rows, service_date, tz))
+    return History.joined(days)
+
+
+def _observed(rows: Iterable[Row], base: int) -> Iterator[Observed]:
+    trips: dict[str, list[Row]] = {}
+    for row in rows:
+        if row.get("actual_arrival_time") or row.get("actual_departure_time"):
+            trips.setdefault(row["trip_id_performed"], []).append(row)
+    for trip in trips.values():
+        trip.sort(key=_sequence)
+        yield from _trip_observed(trip, base)
 
 
 def _sequence(row: Row) -> int:

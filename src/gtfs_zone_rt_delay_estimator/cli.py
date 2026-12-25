@@ -17,17 +17,15 @@ the variants. With `--package`, `predictions/` is directly under `--out`.
 
 import argparse
 import csv
-import gzip
 import json
 import sys
-import urllib.error
-import urllib.request
 from collections.abc import Iterator, Sequence
 from datetime import date, timedelta
 from pathlib import Path
 
-from gtfs_zone_rt_delay_estimator.config import DEFAULT_METHOD
-from gtfs_zone_rt_delay_estimator.history import Row, load_history, newest_history_date
+from gtfs_zone_rt_delay_estimator.archive import ARCHIVE, get
+from gtfs_zone_rt_delay_estimator.config import DEFAULT_HISTORY_DAYS, DEFAULT_METHOD
+from gtfs_zone_rt_delay_estimator.history import Row, history_dates, load_history
 from gtfs_zone_rt_delay_estimator.manifest import write_manifest
 from gtfs_zone_rt_delay_estimator.predictors import METHODS
 from gtfs_zone_rt_delay_estimator.predictors.base import Need
@@ -39,25 +37,6 @@ from gtfs_zone_rt_delay_estimator.variants import (
     load_variants,
 )
 
-ARCHIVE = "https://rt-archive.gtfs.zone"
-
-
-def _get(url: str) -> bytes | None:
-    req = urllib.request.Request(
-        url,
-        headers={"Accept-Encoding": "gzip", "User-Agent": "gtfs-zone-rt-replay"},
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            data = resp.read()
-            if resp.headers.get("Content-Encoding") == "gzip":
-                data = gzip.decompress(data)
-            return data
-    except urllib.error.HTTPError as e:
-        if e.code == 404:
-            return None
-        raise
-
 
 def fetch_package(feed: str, d: date, out: Path) -> Path | None:
     """Download one archived package under `out`, reusing a complete copy."""
@@ -65,13 +44,13 @@ def fetch_package(feed: str, d: date, out: Path) -> Path | None:
     dest = out / prefix
     if (dest / "datapackage.json").exists():
         return dest
-    dp = _get(f"{ARCHIVE}/{prefix}/datapackage.json")
+    dp = get(f"{ARCHIVE}/{prefix}/datapackage.json")
     if dp is None:
         return None
     dest.mkdir(parents=True, exist_ok=True)
     for res in json.loads(dp)["resources"]:
         name = Path(res["path"]).name
-        data = _get(f"{ARCHIVE}/{prefix}/{name}")
+        data = get(f"{ARCHIVE}/{prefix}/{name}")
         if data is not None:
             (dest / name).write_bytes(data)
     (dest / "datapackage.json").write_bytes(dp)
@@ -85,7 +64,7 @@ def fetch_gtfs(package: Path, out: Path) -> Path:
     if name == url or not path.resolve().is_relative_to(out.resolve()):
         raise SystemExit(f"{url}: not an rt-archive GTFS")
     if not path.exists():
-        data = _get(url)
+        data = get(url)
         if data is None:
             raise SystemExit(f"{url}: not found")
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -135,9 +114,9 @@ def _replay(
             print(f"{package}: replayed without history", file=sys.stderr)
         else:
             feed, d, count, out = history_source
-            newest = newest_history_date(d)
-            days = [newest - timedelta(days=i) for i in reversed(range(count))]
-            history = load_history(_visits(feed, days, out), d, day.tz)
+            history = load_history(
+                _visits(feed, history_dates(d, count), out), d, day.tz
+            )
     dest.mkdir(parents=True, exist_ok=True)
     for predictions in replay(day, variants, history):
         path = dest / f"{predictions.variant.id}.csv"
@@ -163,8 +142,9 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument(
         "--history-days",
         type=int,
-        default=14,
-        help="earlier days fetched for methods that learn from them (default 14)",
+        default=DEFAULT_HISTORY_DAYS,
+        help="earlier days fetched for methods that learn from them (default "
+        "%(default)s)",
     )
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args(argv)
