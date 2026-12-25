@@ -1,3 +1,27 @@
+## v0.5.0 (2026-12-25)
+
+### Feat
+
+- **live**: learn from the archive's earlier days
+- **methods**: add delay-drift and segment-kalman
+- **methods**: add segment-history, last-vehicle and blend
+- **methods**: add gps-decay and gps-slack
+- **gps**: optional limits on how early or late a vehicle can be
+- **replay**: replay whole feed-days through the live engine, from the package
+- **predictors**: add the schedule and last-stop methods
+- methods describe themselves and are found by listing the package
+
+### Fix
+
+- **engine**: use the trip's own service date
+- **replay**: use the archive's corrected schedule times
+- count schedule times from noon minus 12 hours
+- **live**: survive malformed positions and trackers with a wrong clock
+
+### Perf
+
+- **trip-math**: project onto the stop line in plain Python
+
 ## v0.4.0 (2026-11-22)
 
 ### Feat
