@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -12,6 +12,7 @@ from gtfs_zone_rt_delay_estimator.trip_math import (
     parse_gtfs_time,
     scheduled_position,
     scheduled_span,
+    service_day_start,
 )
 from gtfs_zone_rt_delay_estimator.trip_math import (
     service_day_base as _service_day_base,
@@ -464,6 +465,29 @@ def test_service_day_base_untimed_stops_falls_back():
     ]
     fix = _epoch(2026, 7, 24, 8, 5)
     assert service_day_base(fix, TZ, stops) == _midnight(2026, 7, 24)
+
+
+@pytest.mark.parametrize("day", [(2026, 3, 8), (2026, 11, 1)])
+def test_schedule_times_are_right_on_a_day_the_clocks_change(day):
+    stops = _stops("08:00:00", "08:10:00")
+    fix = _epoch(*day, 8, 5)
+    base = service_day_base(fix, TZ, stops)
+    assert base == service_day_start(date(*day), TZ) == _epoch(*day, 12) - 12 * 3600
+    assert base != _midnight(*day)
+    updates = build_stop_time_updates(stops, 0, base, 0)
+    assert [u["arrival_time"] for u in updates] == [
+        _epoch(*day, 8),
+        _epoch(*day, 8, 10),
+    ]
+
+
+@pytest.mark.parametrize("day", [(2026, 3, 7), (2026, 10, 31)])
+def test_a_trip_running_into_the_clock_change_keeps_its_own_day(day):
+    stops = _stops("23:00:00", "26:30:00")
+    fix = _epoch(*day, 23) + 3 * 3600
+    base = service_day_base(fix, TZ, stops)
+    assert base == _midnight(*day)
+    assert fix - base == 26 * 3600
 
 
 # ---------------------------------------------------------------------------

@@ -130,7 +130,7 @@ class Context:
 
     now: epoch of the prediction. The fix's own time, when there is one.
     run: identifies this trip run in `recent`; it means nothing elsewhere.
-    base_epoch: the service day's local midnight, which schedule times count from.
+    base_epoch: the service day's start, which schedule times count from.
     stops: the trip's stop_times dicts with stop_lat/stop_lon, sorted by
     stop_sequence. Shared between calls, never to be modified.
 
