@@ -49,7 +49,7 @@ def _changed_by_the_future(variant):
     changed = []
     for cut in CUTS:
         before = {r for r in full if r[2] < cut}
-        # No stop_visits either: they are worked out after the day.
+        # Without the actual times either: they are worked out after the day.
         known = {r for r in _rows(feed_day(until=cut), variant) if r[2] < cut}
         changed += before ^ known
     return changed

@@ -9,10 +9,10 @@ import csv
 import io
 import zipfile
 from array import array
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime, time
 from pathlib import Path
 from typing import IO
 from zoneinfo import ZoneInfo
@@ -25,7 +25,11 @@ from gtfs_zone_rt_delay_estimator.engine import (
 from gtfs_zone_rt_delay_estimator.predictors.base import Fix, Need, Prediction
 from gtfs_zone_rt_delay_estimator.segments import History
 from gtfs_zone_rt_delay_estimator.timestamps import epoch, iso
-from gtfs_zone_rt_delay_estimator.trip_math import service_day_start
+from gtfs_zone_rt_delay_estimator.trip_math import (
+    scheduled_arrival,
+    scheduled_departure,
+    service_day_start,
+)
 from gtfs_zone_rt_delay_estimator.variants import Variant
 
 PREDICTION_COLUMNS = (
@@ -60,6 +64,7 @@ class PerformedTrip:
     all_stops: every scheduled stop, including any without coordinates, so
     trip_stop_sequence matches the archive's (index + 1).
     stops: those the live worker would load, which have coordinates.
+    Both have the GTFS times, or the archive's if it corrected any on this trip.
     actuals: when each stop, by index, was served. Only used to leave out the
     withdrawal of a stop that was, never shown to a method.
     """
@@ -117,7 +122,12 @@ class FeedDay:
         vehicle_locations: Iterable[Row],
         gtfs: Path | IO[bytes],
     ) -> "FeedDay":
-        """From the package's tables, as rows of strings keyed by column."""
+        """From the package's tables, as rows of strings keyed by column.
+
+        The archive corrects the schedule of trips whose stops have a wrong timezone.
+        On a trip where the scheduled times of `stop_visits` differ from the GTFS,
+        they replace it for the whole trip, and a stop without one is untimed.
+        """
         # trip_id_performed to (service_date, trip_id_scheduled)
         named: dict[str, tuple[str, str]] = {}
         for r in trips_performed:
@@ -148,7 +158,15 @@ class FeedDay:
             vehicle = vehicles.setdefault(r.get("vehicle_id") or "", len(vehicles))
             pings.append((ts, key, vehicle, fix))
         actuals: defaultdict[str, dict[int, int]] = defaultdict(dict)
+        planned: defaultdict[str, _Planned] = defaultdict(dict)
         for r in stop_visits:
+            times = (
+                epoch(r.get("schedule_arrival_time")),
+                epoch(r.get("schedule_departure_time")),
+            )
+            if r.get("scheduled_stop_sequence") and times != (None, None):
+                sequence = int(r["scheduled_stop_sequence"])
+                planned[r["trip_id_performed"]][sequence] = times
             at = epoch(r.get("actual_arrival_time")) or epoch(
                 r.get("actual_departure_time")
             )
@@ -156,18 +174,24 @@ class FeedDay:
                 actuals[r["trip_id_performed"]][int(r["trip_stop_sequence"]) - 1] = at
 
         tz, schedule = load_gtfs(gtfs, {trip_id for _, trip_id in named.values()})
-        trips = [
-            PerformedTrip(
-                service_date=service_date,
-                trip_id_performed=key,
-                trip_id=trip_id,
-                all_stops=schedule[trip_id],
-                stops=[s for s in schedule[trip_id] if s["stop_lat"] is not None],
-                actuals=actuals.get(key, {}),
+        starts = _package_day_starts(named, planned, schedule, tz)
+        trips = []
+        for key, (service_date, trip_id) in sorted(named.items()):
+            if trip_id not in schedule:
+                continue
+            stops = schedule[trip_id]
+            if service_date in starts:
+                stops = _with_planned(stops, planned[key], starts[service_date])
+            trips.append(
+                PerformedTrip(
+                    service_date=service_date,
+                    trip_id_performed=key,
+                    trip_id=trip_id,
+                    all_stops=stops,
+                    stops=[s for s in stops if s["stop_lat"] is not None],
+                    actuals=actuals.get(key, {}),
+                )
             )
-            for key, (service_date, trip_id) in sorted(named.items())
-            if trip_id in schedule
-        ]
         index = {t.trip_id_performed: i for i, t in enumerate(trips)}
         # Fixes with the same timestamp go by trip, so the order never depends
         # on how the package happens to be sorted.
@@ -178,6 +202,85 @@ class FeedDay:
             if key in index
         ]
         return cls(tz, trips, fixes, list(vehicles))
+
+
+# A trip's scheduled (arrival, departure) epochs in the package, by stop_sequence.
+_Planned = dict[int, tuple[int | None, int | None]]
+
+
+def _package_day_starts(
+    named: Mapping[str, tuple[str, str]],
+    planned: Mapping[str, _Planned],
+    schedule: Mapping[str, list[dict]],
+    tz: ZoneInfo,
+) -> dict[str, int]:
+    """The epoch each service date's scheduled times count from in the package.
+
+    Archive packages may count from local midnight instead of `service_day_start`,
+    an hour apart on a day the clocks change. Whichever makes more stops agree with
+    the GTFS is the one the package used.
+    """
+    agree: defaultdict[str, Counter[int]] = defaultdict(Counter)
+    for key, times in planned.items():
+        service_date, trip_id = named.get(key, ("", ""))
+        if not service_date:
+            continue
+        day = date.fromisoformat(service_date)
+        midnight = int(datetime.combine(day, time.min, tz).timestamp())
+        # Listed first, so it wins a tie.
+        starts = dict.fromkeys((service_day_start(day, tz), midnight))
+        for start in starts:
+            agree[service_date][start] += sum(
+                _since(times[s["stop_sequence"]], start) == _gtfs_times(s)
+                for s in schedule.get(trip_id, ())
+                if s["stop_sequence"] in times
+            )
+    return {d: counts.most_common(1)[0][0] for d, counts in agree.items()}
+
+
+def _gtfs_times(stop: dict) -> tuple[int | None, int | None]:
+    return scheduled_arrival(stop), scheduled_departure(stop)
+
+
+def _since(
+    times: tuple[int | None, int | None], start: int
+) -> tuple[int | None, int | None]:
+    """Seconds after `start`, each filled from the other as for a GTFS stop."""
+    arrival, departure = times
+    arrival = departure if arrival is None else arrival
+    departure = arrival if departure is None else departure
+    if arrival is None or departure is None:
+        return None, None
+    return arrival - start, departure - start
+
+
+def _with_planned(stops: list[dict], planned: _Planned, start: int) -> list[dict]:
+    """`stops` with the package's scheduled times if any of them differs.
+
+    The same list otherwise: a stop the archive only interpolated stays untimed, as
+    it is for the live worker.
+    """
+    times = [
+        _since(planned.get(s["stop_sequence"], (None, None)), start) for s in stops
+    ]
+    if all(
+        t == _gtfs_times(s) or None in t or None in _gtfs_times(s)
+        for t, s in zip(times, stops, strict=True)
+    ):
+        return stops
+    return [
+        {**s, "arrival_time": _gtfs_text(a), "departure_time": _gtfs_text(d)}
+        for s, (a, d) in zip(stops, times, strict=True)
+    ]
+
+
+def _gtfs_text(seconds: int | None) -> str | None:
+    """HH:MM:SS as `parse_gtfs_time` reads it. The hour of -600 s is -1."""
+    if seconds is None:
+        return None
+    minutes, s = divmod(seconds, 60)
+    h, m = divmod(minutes, 60)
+    return f"{h:02d}:{m:02d}:{s:02d}"
 
 
 def _open(path: Path) -> IO[str]:
