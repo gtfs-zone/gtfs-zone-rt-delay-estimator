@@ -105,6 +105,8 @@ public feed by the producer's `vehicle_id` if the position record carried one, e
 | `DATABASE_URL` | `postgresql+psycopg2://.../postgres` | PostgreSQL connection URL |
 | `POLL_INTERVAL` | `5` | Seconds between sweeps of the `vehicle:*` keyspace (default `5`) |
 | `PREDICTORS_CONFIG` | `/config/predictors.yaml` | YAML file choosing the prediction method per feed or tracker (optional) |
+| `ARCHIVE_URL` | `https://rt-archive.gtfs.zone` | Where earlier days are read from (this is the default) |
+| `HISTORY_CHECK_INTERVAL` | `3600` | Seconds between looks for earlier days that are missing (default `3600`) |
 
 `REDIS_URL` and `DATABASE_URL` are required. The worker exits with `KeyError` if either is missing.
 
@@ -145,6 +147,32 @@ uv run python -m gtfs_zone_rt_delay_estimator.manifest
 
 [docs/methods-json.md](docs/methods-json.md) explains that format, and [CREDITS.md](CREDITS.md) lists
 where each idea comes from.
+
+### Learning from earlier days
+
+A method whose `needs` include `history` learns from the `stop_visits` that
+[rt-archive](https://rt-archive.gtfs.zone) publishes. Say which archive feed holds them, by the live feed's
+name:
+
+```yaml
+feeds:
+  columbia-county:
+    method: segment-history
+history:
+  columbia-county:
+    archive_feed: columbia-county
+    days: 14  # default
+    build_lag_days: 1  # default; as in the archive's config for that feed
+```
+
+The worker loads those days in the background once the feed sends a position, and looks for new ones every
+hour. On service day D it uses the days a replay of D would: `days` of them, up to D - `build_lag_days` - 1.
+It logs the days in use. While they load, or if the archive cannot be reached, it goes on with the days it
+has, and without any it falls back to the timetable's travel times. When today's days change, all current
+positions are predicted again.
+
+`segment-history` remembers nothing between fixes, so a restart costs it only that loading. Methods that need
+`recent` start over, and predict from what they see after the restart.
 
 ### Adding a method
 

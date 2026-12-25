@@ -86,7 +86,30 @@ def test_bad_config_raises_with_the_path(tmp_path, text, needle):
     assert needle in str(e.value)
 
 
-def test_needs_is_the_union_over_every_entry(tmp_path):
+def test_feed_needs_covers_the_feed_and_its_trackers(tmp_path):
     path = _write(tmp_path, "trackers:\n  a/b: {method: last-stop}\n")
-    assert config.load(path).needs == {Need.FIXES, Need.RECENT}
-    assert config.load(None).needs == {Need.FIXES}
+    predictors = config.load(path)
+    assert predictors.feed_needs("a") == {Need.FIXES, Need.RECENT}
+    assert predictors.feed_needs("other") == {Need.FIXES}
+
+
+def test_a_method_with_history_needs_a_source(tmp_path):
+    feeds = "feeds:\n  a: {method: segment-history}\n"
+    with pytest.raises(config.ConfigError, match=r"feeds\.a: .* history\.a"):
+        config.load(_write(tmp_path, feeds))
+    source = "history:\n  a: {archive_feed: a-archive}\n"
+    predictors = config.load(_write(tmp_path, feeds + source))
+    assert predictors.history["a"].archive_feed == "a-archive"
+    assert (predictors.history["a"].days, predictors.history["a"].build_lag_days) == (
+        14,
+        1,
+    )
+    trackers = "trackers:\n  a/b: {method: segment-history}\n"
+    with pytest.raises(config.ConfigError, match=r"trackers\.a/b"):
+        config.load(_write(tmp_path, trackers))
+
+
+def test_a_history_source_is_a_feed_name(tmp_path):
+    path = _write(tmp_path, "history:\n  a: {archive_feed: ../other}\n")
+    with pytest.raises(config.ConfigError, match="archive_feed"):
+        config.load(path)

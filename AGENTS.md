@@ -20,6 +20,8 @@ contract and the env vars are in [README.md](README.md).
   method, never the actual ones. They replace the GTFS times of trips the archive
   corrected; the live worker has no such correction.
 - `history.py`, `segments.py`: travel times of earlier days and of today.
+  `live_history.py` loads the earlier days for the live worker, which must pick
+  the same days as a replay.
 - `manifest.py`: `methods.json`, documented in `docs/methods-json.md`. After
   changing it or a method's credits, run `uv run scripts/write_docs.py`.
 - Only `main.py` may import Redis, SQLAlchemy or the ORM models: they are in the

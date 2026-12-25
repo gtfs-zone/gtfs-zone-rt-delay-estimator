@@ -12,13 +12,20 @@ Read from the YAML file named by `PREDICTORS_CONFIG`:
       columbia-county/buswhere:
         method: gps
 
+    history:
+      columbia-county:
+        archive_feed: columbia-county
+
 `feeds` is keyed by feed name and `trackers` by `<feed name>/<nickname>`,
 neither of which is a secret. A tracker entry wins over its feed's, which wins
 over `default`.
+
+`history` is keyed by feed name too, and says which rt-archive feed holds the
+earlier days of a feed whose method learns from them.
 """
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -26,12 +33,14 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from gtfs_zone_rt_delay_estimator.engine import runs_on_fixes
-from gtfs_zone_rt_delay_estimator.predictors.base import Need
+from gtfs_zone_rt_delay_estimator.history import MIN_BUILD_LAG_DAYS
+from gtfs_zone_rt_delay_estimator.predictors.base import ID_PATTERN, Need
 from gtfs_zone_rt_delay_estimator.variants import Variant, VariantError
 
 log = logging.getLogger(__name__)
 
 DEFAULT_METHOD = "gps"
+DEFAULT_HISTORY_DAYS = 14
 
 
 class ConfigError(Exception):
@@ -45,12 +54,26 @@ class MethodChoice(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
 
 
+class HistorySource(BaseModel):
+    """Where a feed's earlier days are, and how many of them to use.
+
+    build_lag_days: as set for that feed in the archive.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    archive_feed: str = Field(pattern=ID_PATTERN)
+    days: int = Field(default=DEFAULT_HISTORY_DAYS, ge=1)
+    build_lag_days: int = Field(default=MIN_BUILD_LAG_DAYS, ge=MIN_BUILD_LAG_DAYS)
+
+
 class PredictorsConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     default: MethodChoice = MethodChoice(method=DEFAULT_METHOD)
     feeds: dict[str, MethodChoice] = Field(default_factory=dict)
     trackers: dict[str, MethodChoice] = Field(default_factory=dict)
+    history: dict[str, HistorySource] = Field(default_factory=dict)
 
 
 def _resolve(where: str, choice: MethodChoice) -> Variant:
@@ -72,11 +95,14 @@ class Predictors:
     default: Variant
     feeds: dict[str, Variant]
     trackers: dict[str, Variant]
+    history: dict[str, HistorySource] = field(default_factory=dict)
 
-    @property
-    def needs(self) -> frozenset[Need]:
-        """Everything any entry's method needs."""
-        every = (self.default, *self.feeds.values(), *self.trackers.values())
+    def feed_needs(self, feed_name: str) -> frozenset[Need]:
+        """Everything the method of any tracker of this feed needs."""
+        own = [
+            v for name, v in self.trackers.items() if name.startswith(f"{feed_name}/")
+        ]
+        every = (self.feeds.get(feed_name, self.default), *own)
         return frozenset[Need]().union(*(v.meta.needs for v in every))
 
     def for_tracker(self, feed_name: str | None, nickname: str | None) -> Variant:
@@ -91,11 +117,23 @@ class Predictors:
 
 
 def build(config: PredictorsConfig) -> Predictors:
-    return Predictors(
+    predictors = Predictors(
         default=_resolve("default", config.default),
         feeds={k: _resolve(f"feeds.{k}", v) for k, v in config.feeds.items()},
         trackers={k: _resolve(f"trackers.{k}", v) for k, v in config.trackers.items()},
+        history=config.history,
     )
+    # A feed on `default` is not known here; the worker warns about those.
+    named = [(f"feeds.{k}", k, v) for k, v in predictors.feeds.items()]
+    for k, v in predictors.trackers.items():
+        named.append((f"trackers.{k}", k.split("/")[0], v))
+    for where, feed, variant in named:
+        if Need.HISTORY in variant.meta.needs and feed not in config.history:
+            raise ConfigError(
+                f"{where}: {variant.meta.id!r} learns from earlier days, "
+                f"so history.{feed} must say where they are"
+            )
+    return predictors
 
 
 def load(path: str | None) -> Predictors:
