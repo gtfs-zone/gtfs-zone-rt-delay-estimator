@@ -107,10 +107,26 @@ class PredictorParams(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
-def param(default: Any, unit: str | None = None, **text: str) -> Any:  # noqa: ANN401
-    """A params field with its description in every language, and its unit."""
+def param(
+    default: Any,  # noqa: ANN401
+    unit: str | None = None,
+    *,
+    ge: float | None = None,
+    gt: float | None = None,
+    le: float | None = None,
+    lt: float | None = None,
+    **text: str,
+) -> Any:  # noqa: ANN401
+    """A params field with its description in every language, unit and bounds."""
     _check_text("param", text)
-    return Field(default, json_schema_extra={"text": dict(text), "unit": unit})
+    return Field(
+        default,
+        ge=ge,
+        gt=gt,
+        le=le,
+        lt=lt,
+        json_schema_extra={"text": dict(text), "unit": unit},
+    )
 
 
 @dataclass(frozen=True, slots=True)

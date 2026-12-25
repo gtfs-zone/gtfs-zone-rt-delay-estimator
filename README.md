@@ -182,8 +182,10 @@ class Example:
   days. Both give the runs of a segment (two consecutive stops) with `runs((a, b))` and stays at a stop
   with `dwells(stop_id)`. Use their `memo` for anything worked out from a segment's runs: `predict` is
   called for every fix.
-- `rollout()` turns seconds per remaining segment into a `Prediction`. `trip_math.py` places a fix on
-  the trip and adds a delay to the schedule.
+- `locate()` (`predictors/gps.py`) places the fix on the trip, for methods whose params extend `GpsParams`.
+- `rollout_from()` (`rollout.py`) then turns seconds per remaining segment into a `Prediction`, and
+  `planned_seconds()` is the timetable's answer for a segment nothing else is known about. `trip_math.py`
+  has the parts they are made of.
 - Return whole seconds, as absolute epochs, for the stops still ahead.
 
 Then run `uv run scripts/write_docs.py`, which updates `CREDITS.md`. The tests in

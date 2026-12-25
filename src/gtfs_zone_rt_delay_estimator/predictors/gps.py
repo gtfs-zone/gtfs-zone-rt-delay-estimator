@@ -20,6 +20,7 @@ from gtfs_zone_rt_delay_estimator.trip_math import (
     DEPART_DIST_MOVING,
     HEADING_TOLERANCE,
     MOVING_SPEED,
+    TripProgress,
     build_stop_time_updates,
     compute_progress,
 )
@@ -90,6 +91,27 @@ class GpsParams(PredictorParams):
     )
 
 
+def locate(ctx: Context, params: GpsParams) -> TripProgress | None:
+    """Where the latest fix puts the vehicle on its trip, and how late it is."""
+    fix = ctx.fix
+    if fix is None:
+        return None
+    return compute_progress(
+        fix.lat,
+        fix.lon,
+        fix.timestamp - ctx.base_epoch,
+        ctx.stops,
+        fix.bearing,
+        fix.speed,
+        depart_dist=params.depart_dist,
+        depart_dist_moving=params.depart_dist_moving,
+        moving_speed=params.moving_speed,
+        heading_tolerance=params.heading_tolerance,
+        max_early=params.max_early,
+        max_late=params.max_late,
+    )
+
+
 @method
 class Gps:
     meta: ClassVar[MethodMeta] = MethodMeta(
@@ -113,23 +135,7 @@ class Gps:
     Params: ClassVar[type[GpsParams]] = GpsParams
 
     def predict(self, ctx: Context, params: GpsParams) -> Prediction | None:
-        fix = ctx.fix
-        if fix is None:
-            return None
-        progress = compute_progress(
-            fix.lat,
-            fix.lon,
-            fix.timestamp - ctx.base_epoch,
-            ctx.stops,
-            fix.bearing,
-            fix.speed,
-            depart_dist=params.depart_dist,
-            depart_dist_moving=params.depart_dist_moving,
-            moving_speed=params.moving_speed,
-            heading_tolerance=params.heading_tolerance,
-            max_early=params.max_early,
-            max_late=params.max_late,
-        )
+        progress = locate(ctx, params)
         if progress is None:
             return None
         delay, next_index, stops = progress
