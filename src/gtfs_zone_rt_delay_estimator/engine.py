@@ -7,7 +7,7 @@ fixes, so the same fixes give the same predictions in both.
 from collections import deque
 from collections.abc import Hashable, Iterable
 from dataclasses import dataclass, field
-from datetime import tzinfo
+from datetime import date, tzinfo
 
 from gtfs_zone_rt_delay_estimator.predictors.base import (
     Context,
@@ -20,6 +20,7 @@ from gtfs_zone_rt_delay_estimator.stop_events import StopEventDetector
 from gtfs_zone_rt_delay_estimator.trip_math import (
     scheduled_span,
     service_day_base,
+    service_day_start,
 )
 from gtfs_zone_rt_delay_estimator.variants import Variant
 
@@ -45,6 +46,7 @@ class _Run:
     detector: StopEventDetector | None
     fixes: deque[Fix] = field(default_factory=deque)
     latest: int = 0
+    base: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,12 +119,14 @@ class Fleet:
         trip_id: str,
         stops: list[dict],
         fix: Fix,
+        service_date: date | None = None,
     ) -> Observation:
         """Take in a fix. Feed it the whole feed's fixes in time order.
 
         key: tells trip runs apart. It is never shown to a method, so it may
         hold a secret.
         stops: as in `Context.stops`. A changed list starts the run over.
+        service_date: the trip's own, when known. Worked out from the fix if not.
         """
         run = self._runs.get(key)
         if run is None or (run.stops is not stops and run.stops != stops):
@@ -135,7 +139,11 @@ class Fleet:
             run.fixes.append(fix)
             run.latest = fix.timestamp
 
-        base = service_day_base(fix.timestamp, self._tz, run.span)
+        if service_date is None:
+            base = service_day_base(fix.timestamp, self._tz, run.span)
+        else:
+            base = service_day_start(service_date, self._tz)
+        run.base = base
         recent = None
         if self._detect:
             recent = self._recent.get(base)
@@ -190,4 +198,8 @@ class Fleet:
         """
         now = min(now, self._newest)
         self._runs = {k: r for k, r in self._runs.items() if r.latest >= now - RUN_IDLE}
-        self._recent = {b: r for b, r in self._recent.items() if b >= now - DAY_KEPT}
+        # A trip can take longer than a day's events are kept.
+        running = {r.base for r in self._runs.values()}
+        self._recent = {
+            b: r for b, r in self._recent.items() if b >= now - DAY_KEPT or b in running
+        }

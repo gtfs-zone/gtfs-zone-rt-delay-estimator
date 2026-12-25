@@ -6,6 +6,7 @@ import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
 import redis.asyncio as aioredis
@@ -217,7 +218,7 @@ class Estimator:
         choice = self.predictors.for_tracker(tracker.feed_name, tracker.nickname)
         prediction = (
             self._fleet(tracker.gtfs_static_feed_id, tracker.timezone)
-            .observe(key, trip_id, stop_times, fix)
+            .observe(key, trip_id, stop_times, fix, _service_date(record))
             .predict(choice)
         )
         if prediction is None:
@@ -260,6 +261,14 @@ class Estimator:
                 payload[field] = record[field]
 
         await redis.setex(key, TRIP_UPDATE_TTL, json.dumps(payload))
+
+
+def _service_date(record: dict) -> date | None:
+    """The service date a position carries (`start_date`, YYYYMMDD), if any."""
+    try:
+        return datetime.strptime(record["start_date"], "%Y%m%d").date()
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def _parse(raw: bytes | str) -> tuple[dict, int] | None:
