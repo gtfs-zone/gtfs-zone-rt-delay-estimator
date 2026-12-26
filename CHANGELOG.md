@@ -1,3 +1,9 @@
+## v0.6.0 (2026-12-26)
+
+### Feat
+
+- **segment-history**: add early_share to predict early on purpose
+
 ## v0.5.0 (2026-12-25)
 
 ### Feat
