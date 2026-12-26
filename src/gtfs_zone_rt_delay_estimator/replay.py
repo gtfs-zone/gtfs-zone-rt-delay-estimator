@@ -67,6 +67,7 @@ class PerformedTrip:
     Both have the GTFS times, or the archive's if it corrected any on this trip.
     actuals: when each stop, by index, was served. Only used to leave out the
     withdrawal of a stop that was, never shown to a method.
+    route_id: None if the archive does not say.
     """
 
     service_date: str
@@ -75,6 +76,7 @@ class PerformedTrip:
     all_stops: list[dict]
     stops: list[dict]
     actuals: dict[int, int]
+    route_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,9 +132,11 @@ class FeedDay:
         """
         # trip_id_performed to (service_date, trip_id_scheduled)
         named: dict[str, tuple[str, str]] = {}
+        routes: dict[str, str | None] = {}
         for r in trips_performed:
             key = r["trip_id_performed"]
             named[key] = (r.get("service_date") or "", r.get("trip_id_scheduled") or "")
+            routes[key] = r.get("route_id") or None
         vehicles = {"": 0}
         pings: list[tuple[int, str, int, Fix]] = []
         seen: set[str] = set()
@@ -190,6 +194,7 @@ class FeedDay:
                     all_stops=stops,
                     stops=[s for s in stops if s["stop_lat"] is not None],
                     actuals=actuals.get(key, {}),
+                    route_id=routes.get(key),
                 )
             )
         index = {t.trip_id_performed: i for i, t in enumerate(trips)}
@@ -456,7 +461,12 @@ def replay(
             continue
         latest[r.trip] = ts
         seen = fleet.observe(
-            r.trip, trip.trip_id, trip.stops, r.fix, dates.get(trip.service_date)
+            r.trip,
+            trip.trip_id,
+            trip.stops,
+            r.fix,
+            dates.get(trip.service_date),
+            trip.route_id,
         )
         for variant, output in on_fixes:
             out = output[r.trip]
@@ -484,7 +494,9 @@ def _replay_schedule(
         base = bases.get(trip.service_date)
         if base is None:
             continue
-        made = fleet.before_start(variant, trip.trip_id, trip.stops, base)
+        made = fleet.before_start(
+            variant, trip.trip_id, trip.stops, base, trip.route_id
+        )
         if made is not None and made[1] is not None:
             out.write(made[1], made[0], 0)
 

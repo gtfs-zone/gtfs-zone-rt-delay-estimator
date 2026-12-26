@@ -15,6 +15,7 @@ from gtfs_zone_db_models.models import (
     GtfsStaticFeed,
     GtfsStop,
     GtfsStopTime,
+    GtfsTrip,
     Tracker,
 )
 from gtfs_zone_db_models.vehicle_keys import trip_update_key
@@ -35,10 +36,10 @@ log = logging.getLogger(__name__)
 # trip_update (e.g. rt-pollers's per-stop prediction), only our own.
 SOURCE = "rt-delay-estimator"
 
-# How long a tracker's feed, and a trip's stop times, are reused before being
+# How long a tracker's feed, and a trip's stop times and route, are reused before being
 # read again, so a new tracker or a reloaded schedule is picked up.
 TRACKER_TTL = 300
-STOP_TIMES_TTL = 600
+TRIP_TTL = 600
 
 
 @dataclass(frozen=True)
@@ -115,6 +116,17 @@ def load_stop_times(engine: Engine, static_feed_id: int, trip_id: str) -> list[d
     return sorted(stop_times, key=lambda s: s["stop_sequence"])
 
 
+def load_route(engine: Engine, static_feed_id: int, trip_id: str) -> str | None:
+    """The trip's route_id in one static feed."""
+    with Session(engine) as session:
+        return session.execute(
+            select(GtfsTrip.route_id).where(
+                GtfsTrip.gtfs_static_feed_id == static_feed_id,
+                GtfsTrip.trip_id == trip_id,
+            )
+        ).scalar_one_or_none()
+
+
 async def _should_write(redis: aioredis.Redis, key: str) -> bool:
     """Only write when the slot is empty or already ours.
 
@@ -136,7 +148,7 @@ async def _should_write(redis: aioredis.Redis, key: str) -> bool:
 class Estimator:
     """Turns position records into trip updates with the configured methods.
 
-    The tracker and stop-time loaders are plain callables so tests can stub
+    The tracker, stop-time and route loaders are plain callables so tests can stub
     them; they run in a worker thread.
     """
 
@@ -145,16 +157,17 @@ class Estimator:
         predictors: config.Predictors,
         tracker_loader: Callable[[str], TrackerInfo | None],
         stop_times_loader: Callable[[int, str], list[dict]],
+        route_loader: Callable[[int, str], str | None],
         history: LiveHistory | None = None,
     ) -> None:
         self.predictors = predictors
         self.history = history or LiveHistory(predictors.history)
         self._tracker_loader = tracker_loader
         self._stop_times_loader = stop_times_loader
+        self._route_loader = route_loader
         self._trackers: TTLCache[str, TrackerInfo | None] = TTLCache(TRACKER_TTL)
-        self._stop_times: TTLCache[tuple[int, str], list[dict]] = TTLCache(
-            STOP_TIMES_TTL
-        )
+        self._stop_times: TTLCache[tuple[int, str], list[dict]] = TTLCache(TRIP_TTL)
+        self._routes: TTLCache[tuple[int, str], str | None] = TTLCache(TRIP_TTL)
         # Per feed and static feed: ids mean nothing across schedules, and each feed
         # has its own history.
         self._fleets: dict[tuple[str, int], Fleet] = {}
@@ -171,6 +184,13 @@ class Estimator:
             self._stop_times.get_or_load,
             (static_feed_id, trip_id),
             lambda: self._stop_times_loader(static_feed_id, trip_id),
+        )
+
+    async def _route(self, static_feed_id: int, trip_id: str) -> str | None:
+        return await asyncio.to_thread(
+            self._routes.get_or_load,
+            (static_feed_id, trip_id),
+            lambda: self._route_loader(static_feed_id, trip_id),
         )
 
     def _fleet(self, feed_name: str, static_feed_id: int, timezone: str) -> Fleet:
@@ -225,11 +245,14 @@ class Estimator:
 
         fix = Fix(int(timestamp), lat, lon, record.get("bearing"), record.get("speed"))
         choice = self.predictors.for_tracker(tracker.feed_name, tracker.nickname)
+        route_id = None
+        if choice.uses_route:
+            route_id = await self._route(tracker.gtfs_static_feed_id, trip_id)
         prediction = (
             self._fleet(
                 tracker.feed_name, tracker.gtfs_static_feed_id, tracker.timezone
             )
-            .observe(key, trip_id, stop_times, fix, _service_date(record))
+            .observe(key, trip_id, stop_times, fix, _service_date(record), route_id)
             .predict(choice)
         )
         if prediction is None:
@@ -356,6 +379,7 @@ def main() -> None:
         predictors,
         tracker_loader=lambda tracker_id: load_tracker(engine, tracker_id),
         stop_times_loader=lambda sfid, trip_id: load_stop_times(engine, sfid, trip_id),
+        route_loader=lambda sfid, trip_id: load_route(engine, sfid, trip_id),
         history=LiveHistory(
             predictors.history,
             archive=os.environ.get("ARCHIVE_URL", ARCHIVE).rstrip("/"),

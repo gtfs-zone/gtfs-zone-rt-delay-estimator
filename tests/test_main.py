@@ -14,7 +14,7 @@ from gtfs_zone_rt_delay_estimator.main import (
 from gtfs_zone_rt_delay_estimator.predictors.gps import Gps, GpsParams
 from gtfs_zone_rt_delay_estimator.replay import replay
 from gtfs_zone_rt_delay_estimator.variants import Variant, params_hash
-from tests.feed_day import feed_day
+from tests.feed_day import ROUTE_CURVES, curve_for, feed_day
 from tests.test_trip_math import THREE_STOPS, _epoch
 
 TRACKER = TrackerInfo(
@@ -53,7 +53,7 @@ def _record(**over):
 
 
 def _estimator(predictors=None, tracker=TRACKER):
-    calls = {"tracker": [], "stops": []}
+    calls = {"tracker": [], "stops": [], "route": []}
 
     def load_tracker(tracker_id):
         calls["tracker"].append(tracker_id)
@@ -63,7 +63,13 @@ def _estimator(predictors=None, tracker=TRACKER):
         calls["stops"].append((sfid, trip_id))
         return STOPS
 
-    est = Estimator(predictors or config.load(None), load_tracker, load_stops)
+    def load_route(sfid, trip_id):
+        calls["route"].append((sfid, trip_id))
+        return "R1"
+
+    est = Estimator(
+        predictors or config.load(None), load_tracker, load_stops, load_route
+    )
     return est, calls
 
 
@@ -140,6 +146,24 @@ def test_lookups_are_cached():
         _run(est, redis, _record(timestamp=_epoch(2026, 7, 24, 8, minute)))
     assert calls["tracker"] == ["abc123"]
     assert calls["stops"] == [(7, "T1")]
+
+
+def test_the_route_is_loaded_once_and_only_for_route_curves():
+    feed_wide = Variant.build("gps", curve=curve_for("gps"))
+    by_route = Variant.build("gps", curve=curve_for("gps", routes=ROUTE_CURVES))
+    arrivals = []
+    for variant, lookups in ((feed_wide, []), (by_route, [(7, "T1")])):
+        est, calls = _estimator(config.Predictors(variant, feeds={}, trackers={}))
+        redis = FakeRedis()
+        for minute in (16, 17):
+            _run(est, redis, _record(timestamp=_epoch(2026, 7, 24, 8, minute)))
+        assert calls["route"] == lookups
+        [record] = [json.loads(v) for v in redis.data.values()]
+        assert record["params_hash"] == variant.params_hash
+        [update] = record["stop_time_updates"]
+        assert record["delay"] == update["arrival_delay"]
+        arrivals.append(update["arrival_time"])
+    assert arrivals[0] != arrivals[1]
 
 
 def test_a_method_sees_earlier_fixes_inside_the_window():
@@ -228,8 +252,8 @@ def test_a_bad_position_does_not_stop_the_sweep(raw):
 def test_live_predictions_equal_the_replay():
     """The same fixes, through the worker one record at a time."""
     day = feed_day()
-    for method in ("gps", "last-stop"):
-        variant = Variant.build(method)
+    curved = Variant.build("gps", curve=curve_for("gps", routes=ROUTE_CURVES))
+    for variant in (Variant.build("gps"), Variant.build("last-stop"), curved):
         [replayed] = replay(day, [variant])
         latest = {}
         for i in range(len(replayed)):
@@ -239,10 +263,12 @@ def test_live_predictions_equal_the_replay():
             )
 
         stops = {t.trip_id: t.stops for t in day.trips}
+        routes = {t.trip_id: t.route_id for t in day.trips}
         est = Estimator(
             config.Predictors(variant, feeds={}, trackers={}),
             lambda _: TrackerInfo("f", "n", 7, "UTC"),
             lambda _, trip_id, stops=stops: stops[trip_id],
+            lambda _, trip_id, routes=routes: routes[trip_id],
         )
         compared = 0
         for r in day.fixes:

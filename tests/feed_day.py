@@ -5,9 +5,12 @@ import io
 import zipfile
 from datetime import UTC, datetime
 
+from gtfs_zone_rt_delay_estimator.curve import Curve
+from gtfs_zone_rt_delay_estimator.predictors import METHODS
 from gtfs_zone_rt_delay_estimator.replay import FeedDay
 from gtfs_zone_rt_delay_estimator.segments import Dwell, History, SegmentRun
 from gtfs_zone_rt_delay_estimator.timestamps import iso
+from gtfs_zone_rt_delay_estimator.variants import params_hash
 
 D = "2026-07-24"
 MIDNIGHT = int(datetime(2026, 7, 24, tzinfo=UTC).timestamp())
@@ -61,7 +64,13 @@ def tables():
     performed, visits, locations = [], [], []
     for n, (trip, (start, late, pace)) in enumerate(TRIPS.items()):
         performed.append(
-            {"service_date": D, "trip_id_performed": trip, "trip_id_scheduled": trip}
+            {
+                "service_date": D,
+                "trip_id_performed": trip,
+                "trip_id_scheduled": trip,
+                # T1 and T3, T2, and one the archive says nothing about.
+                "route_id": ("R1", "R2", "R1", "")[n],
+            }
         )
         left = MIDNIGHT + start + late
         leg = HEADWAY * pace
@@ -136,6 +145,28 @@ def history():
                     yield f"S{i + 1}", Dwell(arrived, arrived + 15, base)
 
     return History(observed())
+
+
+POINTS = [[60, -10], [300, -80], [900, -140], [1800, 120]]
+ROUTE_CURVES = {"R1": {"points": [[0, 0], [600, -200]], "days": 9}}
+
+
+def curve_document(method="gps", **over):
+    """A curve as rt-accuracy exports it, for a method at its default params."""
+    cls = METHODS[method]
+    return {
+        "schema_version": 1,
+        "feed": "f",
+        "method": method,
+        "method_version": cls.meta.version,
+        "params_hash": params_hash(cls.Params()),
+        "points": POINTS,
+        **over,
+    }
+
+
+def curve_for(method, **over):
+    return Curve.model_validate(curve_document(method, **over))
 
 
 def csv_rows(text):

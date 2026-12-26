@@ -1,8 +1,11 @@
+import json
+
 import pytest
 
 from gtfs_zone_rt_delay_estimator import config
 from gtfs_zone_rt_delay_estimator.predictors.base import Need
 from gtfs_zone_rt_delay_estimator.predictors.gps import GpsParams
+from tests.feed_day import curve_document, curve_for
 
 
 def _write(tmp_path, text):
@@ -113,3 +116,37 @@ def test_a_history_source_is_a_feed_name(tmp_path):
     path = _write(tmp_path, "history:\n  a: {archive_feed: ../other}\n")
     with pytest.raises(config.ConfigError, match="archive_feed"):
         config.load(path)
+
+
+def _with_curve(tmp_path, where, more="", **over):
+    entry = {"method": "gps", "curve": curve_document() | over}
+    return _write(tmp_path, f"{where.format(json.dumps(entry))}\n{more}")
+
+
+@pytest.mark.parametrize("where", ["feeds: {{f: {}}}", "trackers: {{f/bus: {}}}"])
+def test_a_curve_is_for_its_feed(tmp_path, where):
+    predictors = config.load(_with_curve(tmp_path, where))
+    assert predictors.for_tracker("f", "bus").curve == curve_for("gps")
+    assert predictors.default.curve is None
+    with pytest.raises(config.ConfigError, match="is for feed 'g', not 'f'"):
+        config.load(_with_curve(tmp_path, where, feed="g"))
+    history = "history: {f: {archive_feed: g}}\n"
+    for name in ("f", "g"):
+        config.load(_with_curve(tmp_path, where, history, feed=name))
+    with pytest.raises(config.ConfigError, match="not 'f' or 'g'"):
+        config.load(_with_curve(tmp_path, where, history, feed="h"))
+
+
+@pytest.mark.parametrize(
+    ("where", "over", "needle"),
+    [
+        ("default: {}", {}, "default: a curve is for one feed"),
+        ("feeds: {{f: {}}}", {"method": "last-stop"}, "feeds.f: .*'last-stop'"),
+        ("feeds: {{f: {}}}", {"method_version": 99}, "feeds.f: .*version 99"),
+        ("feeds: {{f: {}}}", {"params_hash": "00000000"}, "feeds.f: .*'00000000'"),
+        ("feeds: {{f: {}}}", {"points": [[5, -9]]}, "into the past"),
+    ],
+)
+def test_a_curve_that_cannot_be_used(tmp_path, where, over, needle):
+    with pytest.raises(config.ConfigError, match=needle):
+        config.load(_with_curve(tmp_path, where, **over))

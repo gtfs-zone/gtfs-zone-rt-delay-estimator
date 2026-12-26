@@ -70,11 +70,17 @@ ignore_names = [
     "de",
     "description",
     "en",
+    "far_quantile",
+    "fitted",
     "fr",
+    "from_",
     "generator",
     "license",
+    "near_quantile",
     "project",
+    "samples",
     "schema_version",
+    "to",
 ]
 
 [tool.deptry]

@@ -37,6 +37,192 @@
       "title": "CreditEntry",
       "type": "object"
     },
+    "Curve": {
+      "additionalProperties": false,
+      "description": "A prediction curve, for one feed and one method at given params.",
+      "properties": {
+        "schema_version": {
+          "const": 1,
+          "title": "Schema Version",
+          "type": "integer"
+        },
+        "feed": {
+          "description": "The feed's name in rt-archive.",
+          "minLength": 1,
+          "title": "Feed",
+          "type": "string"
+        },
+        "method": {
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+          "title": "Method",
+          "type": "string"
+        },
+        "method_version": {
+          "minimum": 1,
+          "title": "Method Version",
+          "type": "integer"
+        },
+        "params_hash": {
+          "description": "That of the method's params without a curve.",
+          "pattern": "^[0-9a-f]{8}$",
+          "title": "Params Hash",
+          "type": "string"
+        },
+        "params": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Information only.",
+          "title": "Params"
+        },
+        "fitted": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Fitted"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "points": {
+          "description": "[seconds ahead, seconds to add]. Seconds ahead increase, and their sum with the seconds to add is never negative and never decreases.",
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "integer"
+              }
+            ],
+            "type": "array"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "title": "Points",
+          "type": "array"
+        },
+        "routes": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/RouteCurve"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Curves by route_id, which replace the feed's on their route.",
+          "title": "Routes"
+        }
+      },
+      "required": [
+        "schema_version",
+        "feed",
+        "method",
+        "method_version",
+        "params_hash",
+        "points"
+      ],
+      "title": "Curve",
+      "type": "object"
+    },
+    "Fitted": {
+      "additionalProperties": false,
+      "description": "What a curve was fitted on. Information only.",
+      "properties": {
+        "from": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "From"
+        },
+        "to": {
+          "anyOf": [
+            {
+              "format": "date",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "To"
+        },
+        "days": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Days"
+        },
+        "samples": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Samples"
+        },
+        "near_quantile": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Near Quantile"
+        },
+        "far_quantile": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Far Quantile"
+        }
+      },
+      "title": "Fitted",
+      "type": "object"
+    },
     "Generator": {
       "additionalProperties": false,
       "properties": {
@@ -180,6 +366,85 @@
       "title": "ParamEntry",
       "type": "object"
     },
+    "RouteCurve": {
+      "additionalProperties": false,
+      "description": "A route's own curve. All but `points` is information only.",
+      "properties": {
+        "points": {
+          "description": "[seconds ahead, seconds to add]. Seconds ahead increase, and their sum with the seconds to add is never negative and never decreases.",
+          "items": {
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "integer"
+              }
+            ],
+            "type": "array"
+          },
+          "maxItems": 64,
+          "minItems": 1,
+          "title": "Points",
+          "type": "array"
+        },
+        "days": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Days"
+        },
+        "samples": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Samples"
+        },
+        "near_quantile": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Near Quantile"
+        },
+        "far_quantile": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Far Quantile"
+        }
+      },
+      "required": [
+        "points"
+      ],
+      "title": "RouteCurve",
+      "type": "object"
+    },
     "Text": {
       "additionalProperties": false,
       "description": "The same text in each language of the app.",
@@ -253,6 +518,18 @@
           "pattern": "^[0-9a-f]{8}$",
           "title": "Params Hash",
           "type": "string"
+        },
+        "curve": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Curve"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Moves what the method predicts. Left out without one."
         }
       },
       "required": [

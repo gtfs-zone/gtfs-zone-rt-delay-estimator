@@ -15,6 +15,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from gtfs_zone_rt_delay_estimator.curve import Curve, optional
 from gtfs_zone_rt_delay_estimator.predictors import METHODS
 from gtfs_zone_rt_delay_estimator.predictors.base import (
     ID_PATTERN,
@@ -87,6 +88,9 @@ class VariantEntry(_Model):
         description="Every param of the method, defaults included."
     )
     params_hash: str = Field(pattern="^[0-9a-f]{8}$")
+    curve: Curve | None = optional(
+        "Moves what the method predicts. Left out without one."
+    )
 
 
 class Manifest(_Model):
@@ -145,6 +149,7 @@ def build_manifest(variants: Iterable[Variant]) -> Manifest:
                 method=v.meta.id,
                 params=v.params.model_dump(mode="json"),
                 params_hash=v.params_hash,
+                curve=v.curve,
             )
             for v in variants
         ],
