@@ -97,6 +97,22 @@ class SegmentHistoryParams(GpsParams):
     )
 
 
+class EarlyParams(SegmentHistoryParams):
+    early_share: float = param(
+        0,
+        ge=0,
+        lt=1,
+        en="Share taken off the usual times, so that a vehicle is predicted early "
+        "rather than late. Riders wait longer but miss fewer vehicles. 0 for none.",
+        fr="Part retirée des temps habituels, pour prévoir un véhicule plutôt en "
+        "avance qu'en retard. On attend plus, mais on manque moins de véhicules. "
+        "0 : aucune.",
+        de="Anteil, der von den üblichen Zeiten abgezogen wird, um ein Fahrzeug eher "
+        "zu früh als zu spät vorherzusagen. Man wartet länger, verpasst aber "
+        "weniger Fahrzeuge. 0: keiner.",
+    )
+
+
 class Usual(NamedTuple):
     """Mean and variance of a segment's seconds."""
 
@@ -230,22 +246,24 @@ class SegmentHistory:
             ),
         ),
     )
-    Params: ClassVar[type[SegmentHistoryParams]] = SegmentHistoryParams
+    Params: ClassVar[type[EarlyParams]] = EarlyParams
 
-    def predict(self, ctx: Context, params: SegmentHistoryParams) -> Prediction | None:
+    def predict(self, ctx: Context, params: EarlyParams) -> Prediction | None:
         progress = locate(ctx, params)
         history = ctx.history
         if progress is None or history is None:
             return None
+        kept = 1 - params.early_share
 
         def segment(k: int) -> float:
             usual = usual_seconds(history, ctx, k, progress.delay, params)
-            return planned_seconds(ctx.stops, k) if usual is None else usual.mean
+            mean = planned_seconds(ctx.stops, k) if usual is None else usual.mean
+            return kept * mean
 
         return rollout_from(
             ctx,
             progress,
             segment,
-            lambda k: usual_dwell(history, ctx.stops[k], params.max_dwell),
+            lambda k: kept * usual_dwell(history, ctx.stops[k], params.max_dwell),
             hold_early=params.floor_early,
         )
