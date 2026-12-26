@@ -93,6 +93,12 @@ def test_early_share_shortens_the_time_ahead():
     )
 
 
+def test_early_share_unset_keeps_the_published_hash():
+    # Archived replays carry this one; the app marks days with another as older.
+    limits = {"max_early": 600, "max_late": 3600}
+    assert Variant.build("segment-history", limits).params_hash == "fc086c61"
+
+
 def test_early_share_leaves_the_departure_from_the_origin():
     now = BASE + EIGHT - 600
     usual, early = (_arrivals(now, 45.0, early_share=s) for s in (0, 0.25))
