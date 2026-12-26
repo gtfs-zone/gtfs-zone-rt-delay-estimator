@@ -88,7 +88,7 @@ absolute epoch times. Its field names match rt-api's ingest contract, the same o
 writes. Top-level `delay` and `stop_sequence` duplicate the head of that list; they are advisory, kept
 so a `redis-cli GET` stays readable, and rt-api reads the list whenever it is non-empty. `method` and
 `params_hash` (the first 8 hex chars of the sha256 of the params' canonical JSON, nulls left out) say which
-prediction method produced the record and with which params.
+prediction method produced the record and with which params. A [curve](docs/curve.md) changes the hash too.
 
 `delay` is in seconds (positive = late, negative = early). `tracker_id` is the device's **secret**
 credential, held for internal reference only. It is never published. rt-api labels the vehicle in the
@@ -147,6 +147,34 @@ uv run python -m gtfs_zone_rt_delay_estimator.manifest
 
 [docs/methods-json.md](docs/methods-json.md) explains that format, and [CREDITS.md](CREDITS.md) lists
 where each idea comes from.
+
+### Prediction curves
+
+A curve moves a method's predictions by an amount that depends on how far ahead they are. It is fitted on past
+errors in [rt-accuracy](https://accuracy.rt.gtfs.zone) and exported as JSON, which goes under `curve` in an
+entry of `feeds` or `trackers`. JSON is valid YAML, so the file can be pasted as it is, starting on the same line
+as `curve:`.
+
+```yaml
+feeds:
+  columbia-county:
+    method: segment-history
+    params: {floor_early: false, max_early: 600, max_late: 3600}
+    curve: {
+      "schema_version": 1,
+      "feed": "columbia-county",
+      "method": "segment-history",
+      "method_version": 1,
+      "params_hash": "a2780bd9",
+      "points": [[0, 0], [300, -83], [900, -137], [1800, 117]]
+    }
+history:
+  columbia-county: {archive_feed: columbia-county}
+```
+
+A curve for another feed, method, method version or params is refused. `default` cannot have one, since a curve
+is for one feed. The feed may go by its live name or by its `history` entry's `archive_feed`.
+[docs/curve.md](docs/curve.md) describes the format.
 
 ### Learning from earlier days
 
@@ -242,6 +270,8 @@ variants:
     params: {depart_dist: 150}
     feeds: [columbia-county]  # every feed if left out
 ```
+
+An entry can have a [`curve`](docs/curve.md) as well. Its `feeds` must then name the curve's feed alone.
 
 The output is laid out like rt-archive: `tides/<feed>/<date>/predictions/<variant>.csv`, with the
 producer `gtfs.zone/<variant>`, and `methods.json` at the top. A method that needs history gets the
