@@ -1,3 +1,9 @@
+## v0.6.1 (2026-12-26)
+
+### Fix
+
+- **segment-history**: leave early_share out of the params hash when unset
+
 ## v0.6.0 (2026-12-26)
 
 ### Feat
