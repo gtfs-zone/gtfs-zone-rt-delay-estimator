@@ -70,6 +70,36 @@ def test_without_outliers_drops_the_furthest_first():
     assert without_outliers([5], 0.7) == [5]
 
 
+def _arrivals(now, lat, **params):
+    history = History(
+        [
+            *_earlier(("S0", "S1"), [600] * 4),
+            *_earlier(S1_S2, [400] * 4),
+            *_earlier(S2_S3, [500] * 4),
+        ]
+    )
+    variant = Variant.build("segment-history", {"floor_early": False, **params})
+    ctx = Context(now, 99, "T", BASE, _stops(0), Fix(now, lat, -73.0), history=history)
+    updates = variant.method.predict(ctx, variant.params).stop_time_updates
+    return [u["arrival_time"] for u in updates]
+
+
+def test_early_share_shortens_the_time_ahead():
+    usual = _arrivals(NOW, 45.05)
+    assert _arrivals(NOW, 45.05, early_share=0) == usual
+    early = _arrivals(NOW, 45.05, early_share=0.25)
+    assert [t - NOW for t in early] == pytest.approx(
+        [0.75 * (t - NOW) for t in usual], abs=1
+    )
+
+
+def test_early_share_leaves_the_departure_from_the_origin():
+    now = BASE + EIGHT - 600
+    usual, early = (_arrivals(now, 45.0, early_share=s) for s in (0, 0.25))
+    assert usual[0] == early[0] == BASE + EIGHT
+    assert BASE + EIGHT < early[1] < usual[1]
+
+
 def test_segment_history_prefers_the_time_of_day():
     history = [
         *_earlier(S1_S2, [400, 410, 420, 2000]),
