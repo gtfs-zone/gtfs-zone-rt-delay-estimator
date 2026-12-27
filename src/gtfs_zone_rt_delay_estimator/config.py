@@ -20,6 +20,9 @@ Read from the YAML file named by `PREDICTORS_CONFIG`:
 neither of which is a secret. A tracker entry wins over its feed's, which wins
 over `default`.
 
+An entry under `feeds` or `trackers` can have a `curve`, as described in
+`docs/curve.md`.
+
 `history` is keyed by feed name too, and says which rt-archive feed holds the
 earlier days of a feed whose method learns from them.
 """
@@ -32,6 +35,7 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from gtfs_zone_rt_delay_estimator.curve import Curve
 from gtfs_zone_rt_delay_estimator.engine import runs_on_fixes
 from gtfs_zone_rt_delay_estimator.history import MIN_BUILD_LAG_DAYS
 from gtfs_zone_rt_delay_estimator.predictors.base import ID_PATTERN, Need
@@ -52,6 +56,7 @@ class MethodChoice(BaseModel):
 
     method: str
     params: dict[str, Any] = Field(default_factory=dict)
+    curve: Curve | None = None
 
 
 class HistorySource(BaseModel):
@@ -78,7 +83,7 @@ class PredictorsConfig(BaseModel):
 
 def _resolve(where: str, choice: MethodChoice) -> Variant:
     try:
-        variant = Variant.build(choice.method, choice.params)
+        variant = Variant.build(choice.method, choice.params, curve=choice.curve)
     except VariantError as e:
         raise ConfigError(f"{where}: {e}") from e
     # A trip update is stored under the tracker that sent the fix, so there is
@@ -116,7 +121,26 @@ class Predictors:
         return self.default
 
 
+def _check_curve_feeds(config: PredictorsConfig) -> None:
+    """A curve is only right for the feed it was fitted on."""
+    if config.default.curve is not None:
+        raise ConfigError(
+            "default: a curve is for one feed, so put it under feeds or trackers"
+        )
+    named = [(f"feeds.{k}", k, c) for k, c in config.feeds.items()]
+    named += [(f"trackers.{k}", k.split("/")[0], c) for k, c in config.trackers.items()]
+    for where, feed, choice in named:
+        source = config.history.get(feed)
+        names = {feed} if source is None else {feed, source.archive_feed}
+        if choice.curve is not None and choice.curve.feed not in names:
+            raise ConfigError(
+                f"{where}: the curve is for feed {choice.curve.feed!r}, "
+                f"not {' or '.join(repr(n) for n in sorted(names))}"
+            )
+
+
 def build(config: PredictorsConfig) -> Predictors:
+    _check_curve_feeds(config)
     predictors = Predictors(
         default=_resolve("default", config.default),
         feeds={k: _resolve(f"feeds.{k}", v) for k, v in config.feeds.items()},

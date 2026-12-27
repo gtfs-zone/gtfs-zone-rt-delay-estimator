@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from gtfs_zone_rt_delay_estimator.curve import Curve
 from gtfs_zone_rt_delay_estimator.manifest import (
     Manifest,
     build_manifest,
@@ -12,6 +13,7 @@ from gtfs_zone_rt_delay_estimator.manifest import (
 )
 from gtfs_zone_rt_delay_estimator.variants import Variant
 from scripts.write_docs import GENERATED
+from tests.feed_day import ROUTE_CURVES, curve_document
 
 ROOT = Path(__file__).parent.parent
 
@@ -27,6 +29,22 @@ def test_write_manifest(tmp_path):
     assert data["variants"][1]["producer"] == "gtfs.zone/gps-near"
     assert data["variants"][1]["params"]["depart_dist"] == 150
     assert data["variants"][1]["params_hash"] == near.params_hash
+
+
+def test_a_curve_is_published_with_its_variant_only(tmp_path):
+    path = tmp_path / "methods.json"
+    fitted = {"from": "2026-10-13", "to": "2026-12-09", "days": 44}
+    document = curve_document(fitted=fitted, routes=ROUTE_CURVES)
+    curve = Curve.model_validate(document)
+    curved = Variant.build("gps", id="gps-curve", curve=curve)
+    write_manifest(path, [Variant.build("gps"), curved])
+    data = json.loads(path.read_text(encoding="utf-8"))
+    plain, entry = data["variants"]
+    assert list(plain) == ["id", "producer", "method", "params", "params_hash"]
+    assert entry["curve"] == document
+    assert entry["params_hash"] == curved.params_hash != plain["params_hash"]
+    [read] = [v for v in Manifest.model_validate(data).variants if v.curve]
+    assert read.curve == curve
 
 
 def test_two_variants_cannot_share_an_id():

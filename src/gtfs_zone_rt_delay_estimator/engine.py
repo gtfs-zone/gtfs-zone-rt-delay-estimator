@@ -9,6 +9,7 @@ from collections.abc import Callable, Hashable, Iterable
 from dataclasses import dataclass, field
 from datetime import date, tzinfo
 
+from gtfs_zone_rt_delay_estimator.curve import apply_curve
 from gtfs_zone_rt_delay_estimator.predictors.base import (
     Context,
     Fix,
@@ -54,13 +55,16 @@ class Observation:
     """One fix in place, ready for any number of variants to predict from."""
 
     _context: Context
+    _route_id: str | None = None
 
     def predict(self, variant: Variant) -> Prediction | None:
-        return _predict(variant, self._context)
+        return _predict(variant, self._context, self._route_id)
 
 
-def _predict(variant: Variant, full: Context) -> Prediction | None:
-    """Call the method with only what it declares."""
+def _predict(
+    variant: Variant, full: Context, route_id: str | None
+) -> Prediction | None:
+    """Call the method with only what it declares, then apply the variant's curve."""
     needs = variant.meta.needs
     fixes = Need.FIXES in needs
     ctx = Context(
@@ -74,7 +78,10 @@ def _predict(variant: Variant, full: Context) -> Prediction | None:
         recent=full.recent if Need.RECENT in needs else None,
         history=full.history if Need.HISTORY in needs else None,
     )
-    return variant.method.predict(ctx, variant.params)
+    prediction = variant.method.predict(ctx, variant.params)
+    if prediction is None or variant.curve is None:
+        return prediction
+    return apply_curve(variant.curve, prediction, full.now, route_id)
 
 
 def runs_on_fixes(variant: Variant) -> bool:
@@ -123,6 +130,7 @@ class Fleet:
         stops: list[dict],
         fix: Fix,
         service_date: date | None = None,
+        route_id: str | None = None,
     ) -> Observation:
         """Take in a fix. Feed it the whole feed's fixes in time order.
 
@@ -130,6 +138,7 @@ class Fleet:
         hold a secret.
         stops: as in `Context.stops`. A changed list starts the run over.
         service_date: the trip's own, when known. Worked out from the fix if not.
+        route_id: the trip's, which only a curve looks at.
         """
         run = self._runs.get(key)
         if run is None or (run.stops is not stops and run.stops != stops):
@@ -168,11 +177,17 @@ class Fleet:
                 earlier=earlier,
                 recent=recent,
                 history=self._history(base),
-            )
+            ),
+            route_id,
         )
 
     def before_start(
-        self, variant: Variant, trip_id: str, stops: list[dict], base_epoch: int
+        self,
+        variant: Variant,
+        trip_id: str,
+        stops: list[dict],
+        base_epoch: int,
+        route_id: str | None = None,
     ) -> tuple[int, Prediction | None] | None:
         """Run a variant that needs no fix, for a trip that has not started.
 
@@ -191,7 +206,7 @@ class Fleet:
             stops=stops,
             history=self._history(base_epoch),
         )
-        return now, _predict(variant, ctx)
+        return now, _predict(variant, ctx, route_id)
 
     def prune(self, now: int) -> None:
         """Forget trip runs and service days that are over.

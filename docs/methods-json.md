@@ -69,7 +69,8 @@ was taken from it, in English. `license` is an SPDX id where there is one.
 | `producer` | string | `producer` column of its predictions, `gtfs.zone/<id>` |
 | `method` | id | A key of `methods` |
 | `params` | object | Value of every param by name, defaults included |
-| `params_hash` | string | First 8 hex digits of the SHA-256 of `params` as JSON with sorted keys, leaving out nulls. Live records carry the same hash |
+| `params_hash` | string | First 8 hex digits of the SHA-256 of `params` as JSON with sorted keys, leaving out nulls. With a `curve`, that of `{"curve": {"points", "routes"}, "params"}`, where `routes` holds each route's points. Live records carry the same hash |
+| `curve` | object | Only on a variant with one: the [prediction curve](curve.md) that moves what the method predicts, as it was configured |
 
 ## Example
 

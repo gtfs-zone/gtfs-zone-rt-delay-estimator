@@ -15,6 +15,9 @@ contract and the env vars are in [README.md](README.md).
 - `engine.py`: turns fixes into what a method sees. `main.py` (live) and
   `replay.py` (archived days) both go through its `Fleet`, so change it, not
   one of them.
+- `curve.py`: a variant's optional correction by how far ahead a prediction is,
+  documented in `docs/curve.md`. `engine._predict` applies it, so methods never
+  see it.
 - `stop_events.py`: finds stop arrivals and departures from the fixes alone.
   For the day being replayed, only the scheduled times of `stop_visits` reach a
   method, never the actual ones. They replace the GTFS times of trips the archive
