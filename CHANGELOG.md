@@ -1,3 +1,9 @@
+## v0.7.0 (2026-12-27)
+
+### Feat
+
+- apply prediction curves fitted on past errors
+
 ## v0.6.1 (2026-12-26)
 
 ### Fix
